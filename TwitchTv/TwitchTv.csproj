@@ -45,6 +45,9 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\GlobalAssemblyInfo.cs">
+      <Link>GlobalAssemblyInfo.cs</Link>
+    </Compile>
     <Compile Include="Dto\Channel.cs" />
     <Compile Include="Dto\Follow.cs" />
     <Compile Include="Dto\ChannelLinks.cs" />
