@@ -89,6 +89,7 @@ internal static class AppUpdate
 
     public static async Task Offer(
         IUserDialogs dialogs,
+        Func<Uri, Task> openReleasePage,
         Func<Func<CancellationToken, Task>, Task> progress,
         Func<Task<bool>> beforeRestart,
         Func<Task> shutdown)
@@ -128,7 +129,10 @@ internal static class AppUpdate
                         affirmative: "Download",
                         negative: "Later"))
                 {
-                    OpenRelease(release.HtmlUrl);
+                    if (!Uri.TryCreate(release.HtmlUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+                        throw new InvalidDataException("Invalid release URL.");
+
+                    await openReleasePage(uri);
                 }
                 return;
             }
@@ -189,14 +193,6 @@ internal static class AppUpdate
 
         if (failure != null) await dialogs.ShowMessage("Unable to update", failure);
         else if (restarting) await shutdown();
-    }
-
-    private static void OpenRelease(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
-            throw new InvalidDataException("Invalid release URL.");
-
-        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
     }
 
     /// <summary>

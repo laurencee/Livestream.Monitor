@@ -44,6 +44,7 @@ internal sealed class DialogPane(
 
     public Action? CancelRequested { get; set; }
     public Task<string?> Completion => completion.Task;
+    public bool NegativeSelected { get; private set; }
     public bool IsProgress => kind == DialogKind.Progress;
     public bool IsScrolling => ScrollBar.IsInteracting;
     public RectangleF PanelBounds { get; private set; }
@@ -165,7 +166,7 @@ internal sealed class DialogPane(
             id: "dialog.cancel",
             text: negative,
             bounds: cancelBounds,
-            action: Dispose,
+            action: () => Complete(result: null, negativeSelected: true),
             weight: FontWeight.SemiBold,
             flat: true
         );
@@ -361,13 +362,14 @@ internal sealed class DialogPane(
 
     public void Dispose() => Complete(result: null);
 
-    private void Complete(string? result)
+    private void Complete(string? result, bool negativeSelected = false)
     {
         if (disposed) return;
 
         owner.DestroyControl(messageText);
         owner.RemoveDialog(this);
         disposed = true;
+        NegativeSelected = negativeSelected;
         completion.TrySetResult(result);
     }
 }

@@ -2228,21 +2228,68 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
 
     private async Task CheckVersion()
     {
-        await AppUpdate.Offer(dialogs, async work =>
+        await AppUpdate.Offer(
+            dialogs: dialogs,
+            openReleasePage: OpenReleasePage,
+            progress: async work =>
+            {
+                using var cancellation = new CancellationTokenSource();
+                using var progress = ShowDialog(
+                    title: "Updating",
+                    message: "Downloading and preparing update...",
+                    kind: DialogKind.Progress,
+                    affirmative: "Cancel");
+                progress.CancelRequested = cancellation.Cancel;
+                await work(cancellation.Token);
+            },
+            beforeRestart: async () =>
+            {
+                if (IsClosed) return false;
+                return settingsPane == null || await settingsPane.ConfirmUpdateRestart(Ui);
+            },
+            shutdown: () => { Close(); return Task.CompletedTask; });
+    }
+
+    private async Task OpenReleasePage(Uri url)
+    {
+        var link = url.AbsoluteUri;
+
+        while (!IsClosed)
         {
-            using var cancellation = new CancellationTokenSource();
-            using var progress = ShowDialog(
-                title: "Updating",
-                message: "Downloading and preparing update...",
-                kind: DialogKind.Progress,
-                affirmative: "Cancel");
-            progress.CancelRequested = cancellation.Cancel;
-            await work(cancellation.Token);
-        }, async () =>
+            try
+            {
+                OpenInBrowser(link);
+                return;
+            }
+            catch (Win32Exception exception)
+            {
+                using var dialog = ShowDialog(
+                    title: "Unable to open release page",
+                    message: exception.Message,
+                    kind: DialogKind.Confirmation,
+                    affirmative: "Retry",
+                    negative: "Copy link");
+                if (await dialog.Completion != null) continue;
+                if (!dialog.NegativeSelected || IsClosed) return;
+
+                await CopyReleaseLink(link, dialog.PanelBounds.Location);
+                return;
+            }
+        }
+    }
+
+    private async Task CopyReleaseLink(string link, PointF feedbackPosition)
+    {
+        try
         {
-            if (IsClosed) return false;
-            return settingsPane == null || await settingsPane.ConfirmUpdateRestart(Ui);
-        }, () => { Close(); return Task.CompletedTask; });
+            CopyToClipboard(link);
+            ShowActionFeedback("Copied link to clipboard", feedbackPosition);
+        }
+        catch (InvalidOperationException exception)
+        {
+            var message = exception.Message + Environment.NewLine + link;
+            await dialogs.ShowMessage("Unable to copy release link", message);
+        }
     }
 
     private static bool CanOpenChat(LivestreamModel? stream) =>
