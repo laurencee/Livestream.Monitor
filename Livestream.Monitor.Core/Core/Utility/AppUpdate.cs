@@ -36,6 +36,9 @@ internal static class AppUpdate
     private const string UpdatedOption = "--updated";
     private const int UpdatedValueCount = 3;
 
+    // Set in the runtime configuration of a self-contained build by its project file.
+    private const string StandaloneSwitch = "Livestream.Monitor.Standalone";
+
     private const string DigestPrefix = "sha256:";
     private const int UnbufferedSize = 1;
     private const string StagingSuffix = ".update";
@@ -58,8 +61,13 @@ internal static class AppUpdate
     // before anything else, instead of at some later first use of a static field.
     static AppUpdate() => StartedExecutableWritten = File.GetLastWriteTimeUtc(Environment.ProcessPath!);
 
-    public static string AssetName(string frontend, Version version, int runtimeMajor) =>
-        $"{frontend}.{Normalize(version).ToString(version.Revision > 0 ? 4 : 3)}.win-x64.net{runtimeMajor}.exe.br";
+    // The runtime major version is that of a framework-dependent build, or null for a standalone build, which includes its runtime.
+    public static string AssetName(string frontend, Version version, int? runtimeMajor)
+    {
+        var release = Normalize(version).ToString(version.Revision > 0 ? 4 : 3);
+        var platform = runtimeMajor is { } major ? $"win-x64.net{major}" : "win-standalone-x64";
+        return $"{frontend}.{release}.{platform}.exe.br";
+    }
 
     internal static Version Normalize(Version version)
     {
@@ -68,7 +76,7 @@ internal static class AppUpdate
         return new Version(major: version.Major, minor: version.Minor, build: build, revision: revision);
     }
 
-    public static ReleaseAsset FindAsset(Release release, string frontend, int runtimeMajor)
+    public static ReleaseAsset FindAsset(Release release, string frontend, int? runtimeMajor)
     {
         if (!Version.TryParse(release.TagName, out var version)) return null;
 
@@ -115,7 +123,8 @@ internal static class AppUpdate
         try
         {
             var framework = new System.Runtime.Versioning.FrameworkName(AppContext.TargetFrameworkName!);
-            var asset = FindAsset(release, "Livestream.Monitor", framework.Version.Major);
+            var standalone = AppContext.TryGetSwitch(StandaloneSwitch, out var enabled) && enabled;
+            var asset = FindAsset(release, "Livestream.Monitor", standalone ? null : framework.Version.Major);
             // The runtime reports an empty Location for a single-file app. An ordinary build output has other files beside the
             // executable, so the executable cannot be replaced on its own.
 #pragma warning disable IL3000

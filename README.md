@@ -11,8 +11,18 @@ You can install this on Win10/11 via cmd prompt or powershell `winget install St
 ![image](https://github.com/user-attachments/assets/32f00e83-1760-455f-9346-1e167bf9e367)
 
 ## Pre-requisites
-* Windows 10 or later and the [.NET 10 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/thank-you/runtime-10.0.15-windows-x64-installer).
+* Windows 10 or later
+* The [.NET 10 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/thank-you/runtime-10.0.15-windows-x64-installer), unless you use the no-dependency version
 * [streamlink](https://github.com/streamlink/streamlink) installed and configured
+
+Each release has two versions. They differ only in size and in whether .NET must be installed:
+
+| Version | Release file | Download size | Needs .NET 10 Runtime |
+|---|---|---|---|
+| Standard | `Livestream.Monitor.<version>.7z` | about 0.4 MB | Yes |
+| No dependency | `Livestream.Monitor.<version>.win-standalone-x64.zip` | about 31 MB | No |
+
+The no-dependency version includes its own copy of .NET, which is only updated by a new release.
 
 ## Usage
 1. Download the latest release and extract anywhere you want.

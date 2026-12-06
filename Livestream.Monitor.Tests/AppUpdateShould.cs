@@ -79,6 +79,20 @@ public sealed class AppUpdateShould : IDisposable
         Assert.Null(AppUpdate.FindAsset(release, "Livestream.Monitor", 10));
         release.TagName = "3.1.0";
         Assert.Null(AppUpdate.FindAsset(release, "Livestream.Monitor", 11));
+        Assert.Null(AppUpdate.FindAsset(release, "Livestream.Monitor", null));
+
+        // A standalone build includes its runtime, so it takes the standalone executable whatever runtime the release targets.
+        var standalone = new ReleaseAsset
+        {
+            Name = "Livestream.Monitor.3.1.0.win-standalone-x64.exe.br",
+            DownloadUrl = asset.DownloadUrl,
+            Size = asset.Size,
+            Digest = asset.Digest,
+        };
+        release.Assets = [asset, standalone];
+        Assert.Same(standalone, AppUpdate.FindAsset(release, "Livestream.Monitor", null));
+        Assert.Same(asset, AppUpdate.FindAsset(release, "Livestream.Monitor", 10));
+
         release.Assets = [asset, asset];
         Assert.Null(AppUpdate.FindAsset(release, "Livestream.Monitor", 10));
         release.Assets = [null, asset];

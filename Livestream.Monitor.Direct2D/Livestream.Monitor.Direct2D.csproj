@@ -15,6 +15,10 @@
   <ItemGroup>
     <ProjectReference Include="..\Livestream.Monitor.Core\Livestream.Monitor.Core.csproj" />
   </ItemGroup>
+  <!-- Tells the updater to download the standalone executable, which includes its runtime. -->
+  <ItemGroup Condition="'$(SelfContained)' == 'true'">
+    <RuntimeHostConfigurationOption Include="Livestream.Monitor.Standalone" Value="true" />
+  </ItemGroup>
   <Target Name="ExcludeSingleFilePublishSymbols" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(PublishSingleFile)' == 'true'">
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish->WithMetadataValue('Extension', '.pdb'))" />

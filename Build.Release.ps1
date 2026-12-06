@@ -25,15 +25,18 @@ $sevenZip = (Get-Command 7z.exe -CommandType Application -ErrorAction Ignore)?.S
             (Join-Path $env:ProgramFiles '7-Zip\7z.exe')
 if (!(Test-Path -LiteralPath $sevenZip -PathType Leaf)) { throw '7-Zip must be installed or 7z.exe available on PATH.' }
 
-if (!('LivestreamReleaseBrotli' -as [type])) {
+if (!('LivestreamUpdateCompression' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
-public static class LivestreamReleaseBrotli
+using System.Threading.Tasks;
+public static class LivestreamUpdateCompression
 {
-    public static void Write(string source, string destination)
+    public static Task WriteAsync(string source, string destination) => Task.Run(() => Write(source, destination));
+
+    private static void Write(string source, string destination)
     {
         const int Quality = 11;
         const int Window = 24;
@@ -55,6 +58,20 @@ public static class LivestreamReleaseBrotli
     }
 }
 '@
+}
+
+# Compressing the standalone executable takes minutes and prints nothing, so the elapsed time is shown meanwhile. Waiting
+# in short steps also lets Ctrl+C stop the script.
+function Write-UpdatePayload([string]$Executable, [string]$Destination) {
+    $progressIntervalMilliseconds = 1000
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $task = [LivestreamUpdateCompression]::WriteAsync($Executable, $Destination)
+    while (!([IAsyncResult]$task).AsyncWaitHandle.WaitOne($progressIntervalMilliseconds)) {
+        Write-Host -NoNewline "`rCompressing $([IO.Path]::GetFileName($Destination)): $([int]$watch.Elapsed.TotalSeconds) s"
+    }
+
+    Write-Host "`rCompressed $([IO.Path]::GetFileName($Destination)) in $([int]$watch.Elapsed.TotalSeconds) s"
+    $task.GetAwaiter().GetResult()
 }
 
 $name = 'Livestream.Monitor'
@@ -112,14 +129,38 @@ try {
     $framework = & dotnet msbuild $launcher '-getProperty:TargetFramework' '-nologo'
     if ($LASTEXITCODE -ne 0 -or $framework -notmatch '^net(\d+)\.') { throw "Unable to determine runtime for $name." }
     $update = Join-Path $stagingPath "$name.$releaseVersion.win-x64.net$($Matches[1]).exe.br"
-    [LivestreamReleaseBrotli]::Write($executable.FullName, $update)
+    Write-UpdatePayload $executable.FullName $update
+
+    # The standalone release includes the .NET runtime. Its bundle stays uncompressed: the archive and update are compressed
+    # anyway, and an uncompressed bundle starts faster and uses less memory than one the runtime unpacks into memory.
+    $standalone = Join-Path $stagingPath 'standalone'
+    Invoke-NativeCommand 'dotnet' @(
+        'publish', $project, '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true', '-p:DebugType=None',
+        '-p:EnableCompressionInSingleFile=false', '--output', $standalone
+    )
+
+    $standaloneFiles = @(Get-ChildItem -LiteralPath $standalone -File -Name -Recurse -Force -FollowSymlink)
+    if ($standaloneFiles.Count -ne 1 -or $standaloneFiles[0] -ne "$name.exe") {
+        throw "$name standalone release must contain only its single executable."
+    }
+
+    $standaloneExecutable = Get-Item -LiteralPath (Join-Path $standalone "$name.exe")
+    $standaloneArchiveName = "$name.$releaseVersion.win-standalone-x64.zip"
+    $standaloneArchive = Join-Path $stagingPath $standaloneArchiveName
+    # 7-Zip's default zip level: the maximum level takes several times as long for an archive about 1% smaller.
+    Invoke-NativeCommand $sevenZip @('a', '-tzip', '-mx=5', $standaloneArchive, $standaloneExecutable.FullName)
+    Invoke-NativeCommand $sevenZip @('t', $standaloneArchive)
+    $standaloneUpdate = Join-Path $stagingPath "$name.$releaseVersion.win-standalone-x64.exe.br"
+    Write-UpdatePayload $standaloneExecutable.FullName $standaloneUpdate
 
     Copy-FileToFolder $update $archivePath
     Copy-FileToFolder $executable.FullName $publishedPath
     Copy-FileToFolder $archive $archivePath
+    Copy-FileToFolder $standaloneUpdate $archivePath
+    Copy-FileToFolder $standaloneArchive $archivePath
     $bytes = $executable.Length
     Write-Host "Published ${name}: $bytes bytes to $publishedPath"
-    Write-Host "Archived $archiveName in $archivePath"
+    Write-Host "Archived $archiveName and $standaloneArchiveName in $archivePath"
 } finally {
     if ([IO.Directory]::Exists($stagingPath)) { [IO.Directory]::Delete($stagingPath, $true) }
 }
