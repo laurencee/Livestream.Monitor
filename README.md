@@ -19,8 +19,8 @@ Choose the release that fits your setup.
 
 | Version | Release file | Download size | EXE size | Memory | Warm startup |
 |---|---|---|---|---|---|
-| Requires .NET 10 | `Livestream.Monitor.<version>.7z` | about 0.4 MB | 0.56 MB | ~115 MB | ~220 ms |
-| Standalone | `Livestream.Monitor.<version>.win-standalone-x64.zip` | about 5 MB | 10.5 MB | ~80 MB | ~165 ms |
+| Requires .NET 10 | `Livestream.Monitor.<version>.7z` | about 0.4 MB | 0.53 MB | ~115 MB | ~220 ms |
+| Standalone | `Livestream.Monitor.<version>.win-standalone-x64.zip` | about 5 MB | 10.1 MB | ~80 MB | ~165 ms |
 
 Startup is the time from process start to the first frame.\
 Memory is the process working set 15 seconds after launch, after the first refresh.\
