@@ -12,17 +12,21 @@ You can install this on Win10/11 via cmd prompt or powershell `winget install St
 
 ## Pre-requisites
 * Windows 10 or later
-* The [.NET 10 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/thank-you/runtime-10.0.15-windows-x64-installer), unless you use the no-dependency version
+* The [.NET 10 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/thank-you/runtime-10.0.15-windows-x64-installer), unless you use the standalone version
 * [streamlink](https://github.com/streamlink/streamlink) installed and configured
 
-Each release has two versions. They differ only in size and in whether .NET must be installed:
+Choose the release that fits your setup.
 
-| Version | Release file | Download size | Needs .NET 10 Runtime |
-|---|---|---|---|
-| Standard | `Livestream.Monitor.<version>.7z` | about 0.4 MB | Yes |
-| No dependency | `Livestream.Monitor.<version>.win-standalone-x64.zip` | about 31 MB | No |
+| Version | Release file | Download size | EXE size | Memory | Warm startup |
+|---|---|---|---|---|---|
+| Requires .NET 10 | `Livestream.Monitor.<version>.7z` | about 0.4 MB | 0.56 MB | ~115 MB | ~220 ms |
+| Standalone | `Livestream.Monitor.<version>.win-standalone-x64.zip` | about 5 MB | 10.5 MB | ~80 MB | ~165 ms |
 
-The no-dependency version includes its own copy of .NET, which is only updated by a new release.
+Startup is the time from process start to the first frame.\
+Memory is the process working set 15 seconds after launch, after the first refresh.\
+Figures are approximate for warm launches on one Windows PC monitoring about 380 channels.
+
+The standalone version uses Native AOT and runs without an installed .NET runtime.
 
 ## Usage
 1. Download the latest release and extract anywhere you want.

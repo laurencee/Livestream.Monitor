@@ -18,26 +18,6 @@ namespace Livestream.Monitor.Core.Settings
         LiveThumbnail,
     }
 
-    [ExternalAPIs.IgnoreNullProperties(
-        nameof(SettingsVersion),
-        nameof(CheckForNewVersions),
-        nameof(DisableRefreshErrorDialogs),
-        nameof(DisableMinimizeToTrayNotification),
-        nameof(MetroThemeBaseColour),
-        nameof(MetroThemeAccentColour),
-        nameof(MinimumEventViewers),
-        nameof(DisableNotifications),
-        nameof(EnableCategoryChangeNotifications),
-        nameof(BringToForegroundOnStreamOnline),
-        nameof(StreamNotificationImage),
-        nameof(UseLongStreamNotificationBanners),
-        nameof(HideStreamOutputMessageBoxOnLoad),
-        nameof(FavoriteApiQualities),
-        nameof(ExcludeFromNotifying),
-        nameof(CategoryChangeNotifications),
-        nameof(ShowOnlineOnly),
-        nameof(TopStreamLanguages),
-        nameof(LivestreamListSortState))]
     public class Settings : ObservableModel
     {
         public const int CurrentSettingsVersion = 4;
@@ -142,7 +122,7 @@ namespace Livestream.Monitor.Core.Settings
         }
 
         [JsonInclude]
-        public Dictionary<string, FavoriteQualities> FavoriteApiQualities { get; private set; } = new();
+        public Dictionary<string, FavoriteQualities> FavoriteApiQualities { get; internal set; } = new();
 
         /// <summary>
         /// Channel names in this collection should not raise notifications. <para/>
@@ -150,10 +130,10 @@ namespace Livestream.Monitor.Core.Settings
         /// </summary>
         [JsonInclude]
         [JsonConverter(typeof(ExcludeNotifyJsonConverter))]
-        public ObservableCollection<UniqueStreamKey> ExcludeFromNotifying { get; private set; } = [];
+        public ObservableCollection<UniqueStreamKey> ExcludeFromNotifying { get; internal set; } = [];
 
         [JsonInclude]
-        public ObservableCollection<UniqueStreamKey> CategoryChangeNotifications { get; private set; } = [];
+        public ObservableCollection<UniqueStreamKey> CategoryChangeNotifications { get; internal set; } = [];
 
         public bool ShowOnlineOnly
         {

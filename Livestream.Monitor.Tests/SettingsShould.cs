@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
-using ExternalAPIs;
 using Livestream.Monitor.Core;
 using Livestream.Monitor.Core.Settings;
 using Livestream.Monitor.Core.UI;
@@ -22,7 +21,7 @@ public class SettingsShould
     {
         const string Commands = """{"StreamCommand":{"Args":"custom"},"VodCommand":{"Args":"custom"},"ChatCommand":{"Args":"custom"}}""";
         var json = $$"""{"Twitch":{{Commands}},"Kick":{{Commands}},"YouTube":{{Commands}}}""";
-        var settings = JsonSerializer.Deserialize<Settings>(json, JsonDefaults.Options);
+        var settings = SettingsJson.Read(json);
         var defaults = new Settings();
         var platforms = new (ApiPlatformSettings Actual, ApiPlatformSettings Expected)[]
         {
@@ -60,7 +59,7 @@ public class SettingsShould
              "UseLongStreamNotificationBanners":null,"HideStreamOutputMessageBoxOnLoad":null,"FavoriteApiQualities":null,
              "ShowOnlineOnly":null,"Twitch":{"AuthToken":"retained-token"}}
             """;
-        var settings = JsonSerializer.Deserialize<Settings>(Json, JsonDefaults.Options);
+        var settings = SettingsJson.Read(Json);
         var defaults = new Settings();
         Assert.Equal(defaults.SettingsVersion, settings.SettingsVersion);
         Assert.Equal(defaults.MinimumEventViewers, settings.MinimumEventViewers);
@@ -73,7 +72,7 @@ public class SettingsShould
         Assert.Equal("retained-token", settings.Twitch.AuthToken);
 
         // Absent fields keep their defaults too.
-        var absent = JsonSerializer.Deserialize<Settings>("{}", JsonDefaults.Options);
+        var absent = SettingsJson.Read("{}");
         Assert.Equal(100_000, absent.MinimumEventViewers);
         Assert.False(absent.BringToForegroundOnStreamOnline);
         Assert.Equal("streamlink", absent.Twitch.StreamCommand.FilePath);
@@ -83,10 +82,12 @@ public class SettingsShould
         const string Repeated = """
             {"MinimumEventViewers":123,"minimumeventviewers":null,
              "FavoriteApiQualities":{"twitchtv":{"FallbackQuality":"Worst"}},"FavoriteApiQualities":null,
-             "ExcludeFromNotifying":[{"ApiClientName":"twitchtv","StreamId":"42"}],"ExcludeFromNotifying":null}
+             "ExcludeFromNotifying":[{"ApiClientName":"twitchtv","StreamId":"42"}],"ExcludeFromNotifying":null,
+             "TopStreamLanguages":["en","de"],"topstreamlanguages":null}
             """;
-        var repeated = JsonSerializer.Deserialize<Settings>(Repeated, JsonDefaults.Options);
+        var repeated = SettingsJson.Read(Repeated);
         Assert.Equal(123, repeated.MinimumEventViewers);
+        Assert.Equal(["en", "de"], repeated.TopStreamLanguages.AsSpan());
         Assert.Equal("Worst", repeated.FavoriteApiQualities["twitchtv"].FallbackQuality);
         Assert.Equal(new UniqueStreamKey("twitchtv", "42"), Assert.Single(repeated.ExcludeFromNotifying));
     }
@@ -180,7 +181,7 @@ public class SettingsShould
 
             var backup = Assert.Single(Directory.GetFiles(".", "livestreams.json_*.bak"));
             Assert.Equal(unreadable, await File.ReadAllTextAsync(backup));
-            var saved = JsonSerializer.Deserialize<LivestreamFileData>(await File.ReadAllTextAsync("livestreams.json"), JsonDefaults.Options);
+            var saved = JsonSerializer.Deserialize(await File.ReadAllTextAsync("livestreams.json"), SavedJson.Compact.LivestreamFileData);
             Assert.Equal("7", Assert.Single(saved.LivestreamFileEntries).ChannelId);
         });
     }
@@ -232,7 +233,7 @@ public class SettingsShould
     [InlineData("{\"DebugMode\":null}")]
     public void RejectInvalidSettingsValues(string json)
     {
-        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<Settings>(json, JsonDefaults.Options));
+        Assert.Throws<JsonException>(() => SettingsJson.Read(json));
     }
 
     [Fact]
@@ -329,7 +330,7 @@ public class SettingsShould
     public void ReadLegacyNotificationExclusions()
     {
         const string Json = """{"ExcludeFromNotifying":["42",123]}""";
-        var settings = JsonSerializer.Deserialize<Settings>(Json, JsonDefaults.Options);
+        var settings = SettingsJson.Read(Json);
         Assert.Collection(settings.ExcludeFromNotifying,
             key => Assert.Equal(new UniqueStreamKey("twitchtv", "42"), key),
             key => Assert.Equal(new UniqueStreamKey("twitchtv", "123"), key));
@@ -370,13 +371,13 @@ public class SettingsShould
 
             var backup = Assert.Single(Directory.GetFiles(".", "livestreams.json_*.bak"));
             Assert.Equal(Version0Json, await File.ReadAllTextAsync(backup));
-            var saved = JsonSerializer.Deserialize<LivestreamFileData>(await File.ReadAllTextAsync("livestreams.json"), JsonDefaults.Options);
+            var saved = JsonSerializer.Deserialize(await File.ReadAllTextAsync("livestreams.json"), SavedJson.Compact.LivestreamFileData);
             Assert.Equal(LivestreamFileData.CurrentFileVersion, saved.FileVersion);
         });
     }
 
     private static Settings ReadSavedSettings() =>
-        JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsHandler.SettingsFileName), JsonDefaults.Options);
+        SettingsJson.Read(File.ReadAllText(SettingsHandler.SettingsFileName));
 
     // The settings and livestreams files are read from and written to the current directory.
     private static void InTemporaryDirectory(Action test) =>

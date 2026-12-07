@@ -71,7 +71,7 @@ namespace Livestream.Monitor.Model.Monitoring
             LivestreamFileData livestreamFileData;
             try
             {
-                livestreamFileData = JsonSerializer.Deserialize<LivestreamFileData>(livestreamFileText, ExternalAPIs.JsonDefaults.Options);
+                livestreamFileData = JsonSerializer.Deserialize(livestreamFileText, SavedJson.Compact.LivestreamFileData);
             }
             catch (JsonException)
             {
@@ -166,7 +166,7 @@ namespace Livestream.Monitor.Model.Monitoring
 
         private async Task ConvertFileVersion0(string livestreamFileText, LivestreamFileData livestreamFileData)
         {
-            var fileEntries = JsonSerializer.Deserialize<List<LivestreamFileEntry>>(livestreamFileText, ExternalAPIs.JsonDefaults.Options);
+            var fileEntries = JsonSerializer.Deserialize(livestreamFileText, SavedJson.Compact.ListLivestreamFileEntry);
 
             await ConvertTwitchUsernamesToChannelIds(fileEntries);
             await PopulateDisplayNames(fileEntries);
@@ -193,7 +193,7 @@ namespace Livestream.Monitor.Model.Monitoring
             if (backUpBeforeNextSave && File.Exists(FileName)) BackUpFile();
             backUpBeforeNextSave = false;
 
-            File.WriteAllText(FileName, JsonSerializer.Serialize(livestreamFileData, ExternalAPIs.JsonDefaults.IndentedOptions));
+            File.WriteAllText(FileName, JsonSerializer.Serialize(livestreamFileData, SavedJson.Indented.LivestreamFileData));
         }
 
         // Only the first backup keeps the file as the user had it; later upgrades or saves would copy already changed data.

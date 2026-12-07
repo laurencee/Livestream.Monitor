@@ -60,8 +60,7 @@ public static class LivestreamUpdateCompression
 '@
 }
 
-# Compressing the standalone executable takes minutes and prints nothing, so the elapsed time is shown meanwhile. Waiting
-# in short steps also lets Ctrl+C stop the script.
+# Short waits let the script report elapsed time and respond to Ctrl+C during Brotli compression.
 function Write-UpdatePayload([string]$Executable, [string]$Destination) {
     $progressIntervalMilliseconds = 1000
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -77,12 +76,14 @@ function Write-UpdatePayload([string]$Executable, [string]$Destination) {
 $name = 'Livestream.Monitor'
 $projectName = 'Livestream.Monitor.Direct2D'
 $publishedPath = Join-Path $publishPath $projectName
-$published = Join-Path $publishedPath "$name.exe"
+$standalonePublishedPath = Join-Path $publishPath "$projectName.Standalone"
+$publishedExecutables = (Join-Path $publishedPath "$name.exe"), (Join-Path $standalonePublishedPath "$name.exe")
 foreach ($process in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
-    if ($process.Path -eq $published) { throw "Close $published before releasing a new build." }
+    if ($process.Path -in $publishedExecutables) { throw "Close $($process.Path) before releasing a new build." }
 }
 
 $stagingPath = Join-Path ([IO.Path]::GetTempPath()) "Livestream.Monitor.Release-$([Guid]::NewGuid().ToString('N'))"
+$previousPath = $env:Path
 try {
     $assemblies = Join-Path $stagingPath 'assemblies'
     $payloadDirectory = Join-Path $stagingPath 'payload'
@@ -131,12 +132,13 @@ try {
     $update = Join-Path $stagingPath "$name.$releaseVersion.win-x64.net$($Matches[1]).exe.br"
     Write-UpdatePayload $executable.FullName $update
 
-    # The standalone release includes the .NET runtime. Its bundle stays uncompressed: the archive and update are compressed
-    # anyway, and an uncompressed bundle starts faster and uses less memory than one the runtime unpacks into memory.
     $standalone = Join-Path $stagingPath 'standalone'
+    # The Visual Studio setup scripts call vswhere.exe by name during Native AOT linking.
+    $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+    $env:Path = "$installer;$previousPath"
     Invoke-NativeCommand 'dotnet' @(
         'publish', $project, '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true', '-p:DebugType=None',
-        '-p:EnableCompressionInSingleFile=false', '--output', $standalone
+        '-p:PublishAot=true', '-p:PublishSingleFile=false', '-p:OptimizationPreference=Size', '--output', $standalone
     )
 
     $standaloneFiles = @(Get-ChildItem -LiteralPath $standalone -File -Name -Recurse -Force -FollowSymlink)
@@ -155,12 +157,14 @@ try {
 
     Copy-FileToFolder $update $archivePath
     Copy-FileToFolder $executable.FullName $publishedPath
+    Copy-FileToFolder $standaloneExecutable.FullName $standalonePublishedPath
     Copy-FileToFolder $archive $archivePath
     Copy-FileToFolder $standaloneUpdate $archivePath
     Copy-FileToFolder $standaloneArchive $archivePath
-    $bytes = $executable.Length
-    Write-Host "Published ${name}: $bytes bytes to $publishedPath"
+    Write-Host "Published ${name}: $($executable.Length) bytes to $publishedPath"
+    Write-Host "Published $name standalone: $($standaloneExecutable.Length) bytes to $standalonePublishedPath"
     Write-Host "Archived $archiveName and $standaloneArchiveName in $archivePath"
 } finally {
+    $env:Path = $previousPath
     if ([IO.Directory]::Exists($stagingPath)) { [IO.Directory]::Delete($stagingPath, $true) }
 }

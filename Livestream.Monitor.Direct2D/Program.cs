@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
+using System.Text.Json.Nodes;
 using Livestream.Monitor.Core;
 using Livestream.Monitor.Core.Settings;
 using Livestream.Monitor.Core.UI;
@@ -164,15 +164,16 @@ internal static class Program
             if (!savedSnapshot && snapshot != null && window.State.StreamsModel.Initialised && !window.State.Busy && settled)
             {
                 window.Snapshot(snapshot);
-                var state = new
+                var streams = window.State.StreamsModel.Livestreams;
+                var state = new JsonObject
                 {
-                    monitored = window.State.StreamsModel.Livestreams.Count,
-                    live = window.State.StreamsModel.Livestreams.Count(stream => stream.Live),
-                    window.State.Status,
-                    renderer = "Direct2D/DirectWrite/DXGI/DirectComposition",
+                    ["monitored"] = streams.Count,
+                    ["live"] = streams.Count(stream => stream.Live),
+                    ["Status"] = window.State.Status,
+                    ["renderer"] = "Direct2D/DirectWrite/DXGI/DirectComposition",
                 };
 
-                File.WriteAllText(snapshot + ".json", JsonSerializer.Serialize(state));
+                File.WriteAllText(snapshot + ".json", state.ToJsonString());
                 savedSnapshot = true;
             }
 

@@ -159,7 +159,7 @@ public sealed class AppUpdateShould : IDisposable
             }
 
             Assert.True(started);
-            Assert.Equal(await File.ReadAllBytesAsync(await UpdateExecutable()), await File.ReadAllBytesAsync(target));
+            Assert.Equal(await File.ReadAllBytesAsync(Ui.UiApplication.ExecutablePath), await File.ReadAllBytesAsync(target));
             Assert.False(running.HasExited);
 
             await AppUpdate.Cleanup(target);
@@ -211,13 +211,10 @@ public sealed class AppUpdateShould : IDisposable
         Assert.False(Directory.Exists(target + ".update"));
     }
 
-    private static async Task<string> UpdateExecutable() =>
-        (await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "ui-app.txt"))).Trim();
-
     /// <summary>Prepares the built application executable as the update of the target.</summary>
     private static async Task<AppUpdate.PreparedUpdate> PrepareUpdate(string target, string digest = null, int versionOffset = 0)
     {
-        var executable = await UpdateExecutable();
+        var executable = Ui.UiApplication.ExecutablePath;
         var built = Version.Parse(FileVersionInfo.GetVersionInfo(executable).FileVersion!);
         var version = new Version(major: built.Major, minor: built.Minor + versionOffset, build: built.Build, revision: built.Revision);
 

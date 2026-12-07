@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -51,6 +52,14 @@ public class JsonResponsesShould
         Assert.True(channel.Stream.IsLive);
         Assert.Null(channel.Stream.StartTime);
         Assert.Equal(12, channel.Stream.ViewerCount);
+
+        var languages = await Read<List<StreamLanguage>>("""[{"code":"en","name":"English"}]""");
+        Assert.Equal(new StreamLanguage("en", "English"), Assert.Single(languages));
+
+        var categories = await Read<ResponseRoot<List<Category>>>("""{"data":[{"id":"42","name":"Games"}]}""");
+        var category = Assert.Single(categories.Data);
+        Assert.Equal(42, category.Id);
+        Assert.Equal("Games", category.Name);
     }
 
     [Fact]

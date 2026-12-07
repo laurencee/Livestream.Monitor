@@ -144,7 +144,7 @@ so we might as well just do machine-to-machine auth
         var response = await httpClient.PostAsync(requestUri, formData);
         response.EnsureSuccessStatusCode();
         string content = await response.Content.ReadAsStringAsync();
-        return JsonSerializer.Deserialize<AuthResponse>(content, JsonDefaults.Options);
+        return JsonSerializer.Deserialize(content, SavedJson.Compact.AuthResponse);
     }
 
     // A token can be revoked before expiry, so renew it and retry once on 401.

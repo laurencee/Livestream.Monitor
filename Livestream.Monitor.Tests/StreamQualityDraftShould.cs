@@ -1,5 +1,5 @@
 using System.Text.Json;
-using ExternalAPIs;
+using Livestream.Monitor.Core;
 using Livestream.Monitor.Core.Settings;
 using Xunit;
 
@@ -14,14 +14,14 @@ public class StreamQualityDraftShould
     public void ReadNullSavedValuesAsDefaultsWithoutRewritingThem(string preferences)
     {
         var json = "{\"FavoriteApiQualities\":" + preferences + "}";
-        var settings = JsonSerializer.Deserialize<Settings>(json, JsonDefaults.Options);
-        var saved = JsonSerializer.Serialize(settings.FavoriteApiQualities, JsonDefaults.Options);
+        var settings = SettingsJson.Read(json);
+        var saved = JsonSerializer.Serialize(settings.FavoriteApiQualities, SavedJson.Compact.DictionaryStringFavoriteQualities);
         var editor = new StreamQualityDraft(settings);
         Assert.False(editor.HasChanges);
         Assert.Equal("Best", settings.GetLaunchReplacements("twitchtv", "url")["{qualities}"]);
         editor.SaveChanges();
         settings.CheckForNewVersions = !settings.CheckForNewVersions;
-        var serialized = JsonSerializer.Serialize(settings, JsonDefaults.Options);
+        var serialized = JsonSerializer.Serialize(settings, SavedJson.Compact.Settings);
         using var document = JsonDocument.Parse(serialized);
 
         Assert.Equal(saved, document.RootElement.GetProperty("FavoriteApiQualities").GetRawText());
@@ -89,8 +89,8 @@ public class StreamQualityDraftShould
         Assert.False(settings.FavoriteApiQualities.ContainsKey("youtube"));
         Assert.False(draft.HasChanges);
 
-        var json = JsonSerializer.Serialize(settings, JsonDefaults.Options);
-        var restored = JsonSerializer.Deserialize<Settings>(json, JsonDefaults.Options);
+        var json = JsonSerializer.Serialize(settings, SavedJson.Compact.Settings);
+        var restored = SettingsJson.Read(json);
         Assert.Equal("1080p60,720p60,Best", restored.GetLaunchReplacements("youtube", "url")["{qualities}"]);
         Assert.Equal("480p,Worst", restored.GetLaunchReplacements("twitchtv", "url")["{qualities}"]);
         Assert.DoesNotContain("IsConfigured", json);

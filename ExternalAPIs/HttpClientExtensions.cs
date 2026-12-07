@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace ExternalAPIs
 {
@@ -86,7 +87,8 @@ namespace ExternalAPIs
                 await httpResponseMessage.EnsureSuccessStatusCodeAsync(deadline.Token).ConfigureAwait(false);
 
                 await using var body = await httpResponseMessage.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-                return await JsonSerializer.DeserializeAsync<T>(body, JsonDefaults.Options, deadline.Token).ConfigureAwait(false);
+                var contract = (JsonTypeInfo<T>)JsonDefaults.Responses.GetTypeInfo(typeof(T));
+                return await JsonSerializer.DeserializeAsync(body, contract, deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
             {

@@ -19,7 +19,7 @@ internal static class WindowLocationFile
         try
         {
             using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            location = JsonSerializer.Deserialize<WindowLocation?>(file);
+            location = JsonSerializer.Deserialize(file, ProfileJson.Default.NullableWindowLocation);
             return true;
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or JsonException)
@@ -43,7 +43,7 @@ internal static class WindowLocationFile
             using (var file = File.Open(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 created = true;
-                JsonSerializer.Serialize(file, location);
+                JsonSerializer.Serialize(file, location, ProfileJson.Default.WindowLocation);
             }
 
             // Allow concurrent readers while saving window placement.

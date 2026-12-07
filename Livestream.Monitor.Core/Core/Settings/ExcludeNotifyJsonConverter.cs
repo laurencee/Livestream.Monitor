@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Livestream.Monitor.Model;
 using Livestream.Monitor.Model.ApiClients;
 
@@ -25,13 +26,14 @@ public sealed class ExcludeNotifyJsonConverter : JsonConverter<ObservableCollect
         if (reader.TokenType != JsonTokenType.StartArray)
             throw new JsonException("Expected a notification exclusion array.");
 
+        var keyContract = (JsonTypeInfo<UniqueStreamKey>)options.GetTypeInfo(typeof(UniqueStreamKey));
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndArray) return exclusions;
 
             if (reader.TokenType == JsonTokenType.StartObject)
             {
-                exclusions.Add(JsonSerializer.Deserialize<UniqueStreamKey>(ref reader, options));
+                exclusions.Add(JsonSerializer.Deserialize(ref reader, keyContract));
             }
             else
             {
@@ -54,8 +56,9 @@ public sealed class ExcludeNotifyJsonConverter : JsonConverter<ObservableCollect
         ObservableCollection<UniqueStreamKey> value,
         JsonSerializerOptions options)
     {
+        var keyContract = (JsonTypeInfo<UniqueStreamKey>)options.GetTypeInfo(typeof(UniqueStreamKey));
         writer.WriteStartArray();
-        foreach (var key in value) JsonSerializer.Serialize(writer, key, options);
+        foreach (var key in value) JsonSerializer.Serialize(writer, key, keyContract);
         writer.WriteEndArray();
     }
 }

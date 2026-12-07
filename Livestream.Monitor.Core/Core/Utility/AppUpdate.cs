@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -122,15 +123,10 @@ internal static class AppUpdate
         string failure = null;
         try
         {
-            var framework = new System.Runtime.Versioning.FrameworkName(AppContext.TargetFrameworkName!);
             var standalone = AppContext.TryGetSwitch(StandaloneSwitch, out var enabled) && enabled;
-            var asset = FindAsset(release, "Livestream.Monitor", standalone ? null : framework.Version.Major);
-            // The runtime reports an empty Location for a single-file app. An ordinary build output has other files beside the
-            // executable, so the executable cannot be replaced on its own.
-#pragma warning disable IL3000
-            var portable = assembly.Location.Length == 0;
-#pragma warning restore IL3000
-            if (!portable || asset == null)
+            int? runtimeMajor = standalone ? null : new System.Runtime.Versioning.FrameworkName(AppContext.TargetFrameworkName!).Version.Major;
+            var asset = FindAsset(release, "Livestream.Monitor", runtimeMajor);
+            if (!CanReplaceExecutable() || asset == null)
             {
                 if (await dialogs.Confirm(
                         title: "New version available",
@@ -203,6 +199,9 @@ internal static class AppUpdate
         if (failure != null) await dialogs.ShowMessage("Unable to update", failure);
         else if (restarting) await shutdown();
     }
+
+    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "The empty location of a bundled or Native AOT entry assembly identifies a replaceable single executable.")]
+    private static bool CanReplaceExecutable() => EntryAssembly.Location.Length == 0;
 
     /// <summary>
     /// Downloads, verifies and decodes the update into the staging directory beside the target. The result holds the staging

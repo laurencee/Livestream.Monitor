@@ -23,6 +23,9 @@ internal sealed class UiApplication : IDisposable
 
     private readonly Process process;
 
+    internal static string ExecutablePath => Environment.GetEnvironmentVariable("LIVESTREAM_MONITOR_UI_EXE") ??
+                                             File.ReadAllText(Path.Combine(AppContext.BaseDirectory, AppPathFileName)).TrimEnd();
+
     private UiApplication(Process process) => this.process = process;
 
     /// <summary>The main window, or zero until it is shown; fails the test once the application has exited.</summary>
@@ -47,8 +50,7 @@ internal sealed class UiApplication : IDisposable
             Assert.Fail("Close the running Livestream Monitor before running UI tests.");
         }
 
-        var executable = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, AppPathFileName)).TrimEnd();
-        var start = new ProcessStartInfo(executable)
+        var start = new ProcessStartInfo(ExecutablePath)
         {
             WorkingDirectory = profile.DataDirectory,
             UseShellExecute = false,

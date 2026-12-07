@@ -33,7 +33,7 @@ namespace Livestream.Monitor.Core.Settings
             {
                 try
                 {
-                    var json = JsonSerializer.Serialize(settings, ExternalAPIs.JsonDefaults.IndentedOptions);
+                    var json = JsonSerializer.Serialize(settings, SavedJson.Indented.Settings);
                     File.WriteAllText(SettingsFileName, json);
                 }
                 catch (Exception)
@@ -58,10 +58,10 @@ namespace Livestream.Monitor.Core.Settings
             {
                 try
                 {
-                    var options = ExternalAPIs.JsonDefaults.IndentedOptions;
-                    var document = JsonSerializer.SerializeToNode(current, options)!.AsObject();
-                    document[property] = JsonSerializer.SerializeToNode(platform, platform.GetType(), options);
-                    var json = document.ToJsonString(options);
+                    var context = SavedJson.Indented;
+                    var document = JsonSerializer.SerializeToNode(current, context.Settings)!.AsObject();
+                    document[property] = JsonSerializer.SerializeToNode(platform, context.Options.GetTypeInfo(platform.GetType()));
+                    var json = document.ToJsonString(context.Options);
 
                     // Write in place instead of replacing the file, so a profile shared through a link keeps its file identity and protections.
                     File.WriteAllText(SettingsFileName, json);
@@ -134,7 +134,7 @@ namespace Livestream.Monitor.Core.Settings
                 ExcludeNotifyJsonConverter.LegacyExclusionsNeedSave = false;
                 // An empty file, e.g. one left by an interrupted save, starts from defaults just as a missing file does.
                 if (!string.IsNullOrWhiteSpace(text))
-                    settings = JsonSerializer.Deserialize<Settings>(text, ExternalAPIs.JsonDefaults.Options);
+                    settings = SettingsJson.Read(text);
 
                 return text;
             }
@@ -201,12 +201,7 @@ namespace Livestream.Monitor.Core.Settings
                         }
                         break;
                     case 3:
-                        var documentOptions = new JsonDocumentOptions
-                        {
-                            AllowTrailingCommas = ExternalAPIs.JsonDefaults.Options.AllowTrailingCommas,
-                            CommentHandling = ExternalAPIs.JsonDefaults.Options.ReadCommentHandling,
-                        };
-                        var json = JsonNode.Parse(fullSettingsRaw, documentOptions: documentOptions);
+                        var json = JsonNode.Parse(fullSettingsRaw, documentOptions: SettingsJson.DocumentOptions);
                         bool shouldPassthrough = json["PassthroughClientId"]?.GetValue<bool>() ?? false;
                         string authToken = json["TwitchAuthToken"]?.GetValue<string>();
                         string chatCommandLine = json["ChatCommandLine"]?.GetValue<string>();
