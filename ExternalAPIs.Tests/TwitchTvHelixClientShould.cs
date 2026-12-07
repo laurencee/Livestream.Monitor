@@ -50,28 +50,31 @@ namespace ExternalAPIs.Tests
         }
 
         [Fact]
-        public async Task FindGameWoW()
+        public async Task FindGamesByName()
         {
             const string ExpectedGameName = "World of Warcraft";
-            var query = new GetGamesQuery { GameNames = [ExpectedGameName] };
+            const string NameWithAmpersand = "Dungeons & Dragons";
+            var query = new GetGamesQuery { GameNames = [ExpectedGameName, NameWithAmpersand] };
             var gamesResult = await sut.GetGames(query);
-            Assert.NotNull(gamesResult);
-            Assert.NotEmpty(gamesResult);
-            Assert.All(gamesResult, game => Assert.True(game.Name.Contains(ExpectedGameName), "game.Name.Contains(ExpectedGameName)"));
+            Assert.Contains(gamesResult, game => game.Name == ExpectedGameName);
+            Assert.Contains(gamesResult, game => game.Name == NameWithAmpersand);
         }
 
         [Fact]
         public async Task GetTopGameStreams()
         {
+            const string Language = "en";
             var topStreamsQuery = new GetStreamsQuery()
             {
                 GameIds = [JustChattingGameId],
+                Languages = [Language],
             };
             var topStreams = await sut.GetStreams(topStreamsQuery);
             Assert.NotNull(topStreams);
             Assert.NotEmpty(topStreams.Streams);
 
             Assert.All(topStreams.Streams, stream => Assert.Equal(JustChattingGameId, stream.GameId));
+            Assert.All(topStreams.Streams, stream => Assert.Equal(Language, stream.Language));
         }
 
         [Fact]

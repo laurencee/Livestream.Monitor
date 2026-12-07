@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
@@ -35,6 +36,7 @@ namespace Livestream.Monitor.Core.Settings
         nameof(ExcludeFromNotifying),
         nameof(CategoryChangeNotifications),
         nameof(ShowOnlineOnly),
+        nameof(TopStreamLanguages),
         nameof(LivestreamListSortState))]
     public class Settings : ObservableModel
     {
@@ -158,6 +160,8 @@ namespace Livestream.Monitor.Core.Settings
             get;
             set => Set(ref field, value);
         }
+
+        public ImmutableArray<string> TopStreamLanguages { get; set; } = [];
 
         public DataGridSortState LivestreamListSortState
         {

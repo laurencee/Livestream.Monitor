@@ -179,6 +179,8 @@ namespace Livestream.Monitor.Model.ApiClients
             return vods;
         }
 
+        public Task<IReadOnlyList<StreamLanguage>> GetStreamLanguages() => Task.FromResult<IReadOnlyList<StreamLanguage>>([]);
+
         public Task<TopStreamsResponse> GetTopStreams(TopStreamQuery topStreamQuery)
         {
             throw new NotImplementedException();

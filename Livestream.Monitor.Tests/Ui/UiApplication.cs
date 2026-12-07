@@ -37,7 +37,7 @@ internal sealed class UiApplication : IDisposable
         }
     }
 
-    public static UiApplication Launch(UiTestProfile profile)
+    public static UiApplication Launch(UiTestProfile profile, int? width = null)
     {
         // Toast activation is registered once per user. While the user's own application runs, a click on one of its toasts
         // could therefore reach the application under test instead.
@@ -54,6 +54,12 @@ internal sealed class UiApplication : IDisposable
             UseShellExecute = false,
             ArgumentList = { "--data-directory", profile.DataDirectory, "--quiet" },
         };
+
+        if (width.HasValue)
+        {
+            start.ArgumentList.Add("--width");
+            start.ArgumentList.Add(width.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
 
         if (Screen.AllScreens.FirstOrDefault(screen => !screen.Primary) is { } secondary)
         {

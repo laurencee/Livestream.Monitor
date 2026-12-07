@@ -38,7 +38,7 @@ namespace Livestream.Monitor.Model.ApiClients
         private readonly ITwitchTvHelixReadonlyClient twitchTvHelixClient = twitchTvHelixClient ?? throw new ArgumentNullException(nameof(twitchTvHelixClient));
         private readonly ISettingsHandler settingsHandler = settingsHandler ?? throw new ArgumentNullException(nameof(settingsHandler));
         private readonly HashSet<ChannelIdentifier> monitoredChannels = [];
-        private readonly Dictionary<string, string> gameNameToIdMap = new();
+        private readonly Dictionary<string, string> gameNameToIdMap = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, User> streamDisplayNameToUserMap = new();
         private readonly ConcurrentDictionary<TopStreamQuery, (long RequestId, string Cursor)> topStreamsPaginationKeyMap = new();
         private readonly ConcurrentDictionary<VodQuery, (long RequestId, string Cursor)> vodsPaginationKeyMap = new();
@@ -327,6 +327,16 @@ namespace Livestream.Monitor.Model.ApiClients
             return vods;
         }
 
+        // Helix accepts Twitch's broadcast languages but has no language-list endpoint.
+        // https://kawcco.com/twitch-graphql-api/language.doc.html
+        public Task<IReadOnlyList<StreamLanguage>> GetStreamLanguages() => BroadcastLanguages.Result;
+
+        private static class BroadcastLanguages
+        {
+            private const string Codes = "ar asl bg ca cs da de el en es fi fr hi hu id it ja ko ms nl no other pl pt ro ru sk sv th tl tr uk vi zh zh-hk";
+            internal static readonly Task<IReadOnlyList<StreamLanguage>> Result = Task.FromResult<IReadOnlyList<StreamLanguage>>(StreamLanguage.FromCodes(Codes));
+        }
+
         public async Task<TopStreamsResponse> GetTopStreams(TopStreamQuery topStreamQuery)
         {
             if (topStreamQuery == null) throw new ArgumentNullException(nameof(topStreamQuery));
@@ -340,21 +350,35 @@ namespace Livestream.Monitor.Model.ApiClients
                 First = topStreamQuery.Take + 5,
                 Pagination = new CursorPagination()
                 {
-                    After = page.Cursor
-                }
+                    After = page.Cursor,
+                },
             };
-            if (!string.IsNullOrWhiteSpace(topStreamQuery.GameName))
+
+            query.Languages.AddRange(topStreamQuery.Languages.AsSpan());
+
+            if (!topStreamQuery.GameNames.IsEmpty)
             {
-                var gameId = await GetGameIdByName(topStreamQuery.GameName);
-                if (gameId != null) query.GameIds.Add(gameId);
+                var missing = topStreamQuery.GameNames.Where(name => !gameNameToIdMap.ContainsKey(name)).ToList();
+                if (missing.Count != 0)
+                {
+                    var games = await twitchTvHelixClient.GetGames(new GetGamesQuery { GameNames = missing });
+                    foreach (var game in games) gameNameToIdMap[game.Name] = game.Id;
+                }
+
+                foreach (var name in topStreamQuery.GameNames)
+                    if (gameNameToIdMap.TryGetValue(name, out var id))
+                        query.GameIds.Add(id);
+
+                if (query.GameIds.Count == 0) return new TopStreamsResponse();
             }
 
             var topStreams = await twitchTvHelixClient.GetStreams(query);
             var nextPageKeyLookup = new TopStreamQuery()
             {
-                GameName = topStreamQuery.GameName,
+                GameNames = topStreamQuery.GameNames,
+                Languages = topStreamQuery.Languages,
                 Skip = topStreamQuery.Skip + topStreamQuery.Take,
-                Take = topStreamQuery.Take
+                Take = topStreamQuery.Take,
             };
             RememberNextPageCursor(topStreamsPaginationKeyMap, nextPageKeyLookup, requestId, topStreams.Pagination?.Cursor);
 
@@ -384,7 +408,7 @@ namespace Livestream.Monitor.Model.ApiClients
             if (string.IsNullOrEmpty(filterGameName))
             {
                 var topGames = await twitchTvHelixClient.GetTopGames();
-                foreach (var game in topGames) gameNameToIdMap[game.Id] = game.Id;
+                foreach (var game in topGames) gameNameToIdMap[game.Name] = game.Id;
 
                 return topGames.Select(game => game.Name).ToList();
             }
@@ -474,22 +498,6 @@ namespace Livestream.Monitor.Model.ApiClients
             livestreamModel.DisplayName = stream.UserName;
             livestreamModel.Description = stream.Title;
             livestreamModel.BroadcasterLanguage = stream.Language;
-        }
-
-        private async Task<string> GetGameIdByName(string gameName)
-        {
-            if (!gameNameToIdMap.TryGetValue(gameName, out var gameId))
-            {
-                var query = new GetGamesQuery();
-                query.GameNames.Add(gameName);
-                var games = await twitchTvHelixClient.GetGames(query);
-                if (!games.Any()) return null;
-
-                gameId = games[0].Id;
-                gameNameToIdMap[gameName] = gameId;
-            }
-
-            return gameId;
         }
 
         /// <summary> Launches browser for user to authorize us </summary>

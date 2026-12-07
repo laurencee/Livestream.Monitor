@@ -69,6 +69,8 @@ namespace Livestream.Monitor.Model.ApiClients
 
         Task<TopStreamsResponse> GetTopStreams(TopStreamQuery topStreamQuery);
 
+        Task<IReadOnlyList<StreamLanguage>> GetStreamLanguages();
+
         /// <summary> Gets a list of known game names from the api with an optional game name filter</summary>
         /// <param name="filterGameName">Optional game name filter</param>
         /// <returns>Collection of known games from the api</returns>

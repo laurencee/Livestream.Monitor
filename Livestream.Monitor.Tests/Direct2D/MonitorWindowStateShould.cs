@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Livestream.Monitor.Core;
@@ -103,20 +104,20 @@ public class MonitorWindowStateShould
         var failure = new InvalidOperationException("Controlled provider failure");
         api.GetTopStreams(Arg.Any<ExternalAPIs.TopStreamQuery>())
             .Returns(Task.FromResult(firstPage), Task.FromResult(firstPage), Task.FromException<TopStreamsResponse>(failure));
-        await model.QueryTop(api, "");
+        await model.QueryTop(api, []);
         model.RebuildRows();
         Assert.Single(model.Rows);
 
         // A provider without top streams.
-        await model.QueryTop(Substitute.For<IApiClient>(), "");
+        await model.QueryTop(Substitute.For<IApiClient>(), []);
         model.RebuildRows();
 
         Assert.Empty(model.Rows);
         Assert.False(model.HasNextPage);
 
-        await model.QueryTop(api, "");
+        await model.QueryTop(api, []);
         model.PageNumber = 1;
-        await model.QueryTop(api, "");
+        await model.QueryTop(api, []);
         model.RebuildRows();
 
         Assert.Empty(model.Rows);
@@ -156,7 +157,7 @@ public class MonitorWindowStateShould
         var top = new TaskCompletionSource<TopStreamsResponse>();
         api.GetVods(Arg.Any<VodQuery>()).Returns(vods.Task);
         api.GetTopStreams(Arg.Any<ExternalAPIs.TopStreamQuery>()).Returns(top.Task);
-        var query = browseVods ? model.QueryVods(api, "channel", "archive") : model.QueryTop(api, "");
+        var query = browseVods ? model.QueryVods(api, "channel", "archive") : model.QueryTop(api, []);
         if (replaceOnSamePage)
         {
             model.InvalidateContentQuery();
@@ -191,7 +192,7 @@ public class MonitorWindowStateShould
         provider.GetVods(Arg.Any<VodQuery>()).Returns(Task.FromException<IReadOnlyCollection<VodDetails>>(failure));
 
         model.Page = browseVods ? MonitorPage.Vods : MonitorPage.TopStreams;
-        var query = browseVods ? model.QueryVods(provider, "channel", "archive") : model.QueryTop(provider, "");
+        var query = browseVods ? model.QueryVods(provider, "channel", "archive") : model.QueryTop(provider, []);
 
         try
         {
@@ -251,7 +252,7 @@ public class MonitorWindowStateShould
         provider.GetVods(Arg.Any<VodQuery>()).Returns(Array.Empty<VodDetails>());
 
         model.Page = browseVods ? MonitorPage.Vods : MonitorPage.TopStreams;
-        var query = browseVods ? model.QueryVods(provider, "channel", "archive") : model.QueryTop(provider, "");
+        var query = browseVods ? model.QueryVods(provider, "channel", "archive") : model.QueryTop(provider, []);
         model.AbandonBrowsingRequest();
         authorization.SetResult();
         await query;
@@ -499,7 +500,7 @@ public class MonitorWindowStateShould
         var provider = AuthorizedProvider(topStreams: true);
         provider.GetTopStreams(Arg.Any<ExternalAPIs.TopStreamQuery>()).Returns(new TopStreamsResponse { LivestreamModels = [result] });
         state.Page = MonitorPage.TopStreams;
-        await state.QueryTop(provider, "");
+        await state.QueryTop(provider, []);
         state.RebuildRows();
         settings.ToggleStreamMute(Assert.Single(state.Rows).UniqueStreamKey);
 
@@ -535,7 +536,7 @@ public class MonitorWindowStateShould
 
         api.GetTopStreams(Arg.Any<ExternalAPIs.TopStreamQuery>()).Returns(response);
         model.Page = MonitorPage.TopStreams;
-        await model.QueryTop(api, "");
+        await model.QueryTop(api, []);
         model.RebuildRows();
 
         Assert.Equal("top", Assert.Single(model.Rows).Id);
@@ -638,7 +639,7 @@ public class MonitorWindowStateShould
                 model.InvalidateGameSuggestions();
                 break;
             default:
-                await model.QueryTop(api, Filter);
+                await model.QueryTop(api, [Filter]);
                 break;
         }
 
@@ -659,18 +660,25 @@ public class MonitorWindowStateShould
     [InlineData(30, 1, 30, false)]
     public async Task ApplyPagingAndSupportedGameFilters(int pageSize, int page, int expectedSkip, bool supportsGameFilter)
     {
-        var model = Create();
+        var settings = new Settings { TopStreamLanguages = ["es", "asl"] };
+        var model = Create(savedSettings: settings);
         var api = AuthorizedProvider(topStreams: true);
+        IReadOnlyList<ExternalAPIs.StreamLanguage> languages = [new("en", "English"), new("es", "Spanish"), new("no", "Norwegian"), new("zh-hk", "Chinese (Hong Kong)")];
+        api.GetStreamLanguages().Returns(languages);
         api.HasTopStreamGameFilterSupport.Returns(supportsGameFilter);
         api.GetTopStreams(Arg.Any<ExternalAPIs.TopStreamQuery>()).Returns(new TopStreamsResponse());
         model.PageSize = pageSize;
         model.PageNumber = page;
-        var expectedGame = supportsGameFilter ? "Example game" : null;
+        string[] expectedGames = supportsGameFilter ? ["First game", "Second game"] : [];
 
-        await model.QueryTop(api, "Example game");
+        await model.QueryTop(api, ["First game", "Second game"]);
 
         await api.Received().GetTopStreams(Arg.Is<ExternalAPIs.TopStreamQuery>(query =>
-            query.Take == pageSize && query.Skip == expectedSkip && query.GameName == expectedGame));
+            query.Take == pageSize && query.Skip == expectedSkip && query.GameNames.SequenceEqual(expectedGames) && query.Languages.SequenceEqual(new[] { "es" })));
+
+        Assert.Equal(["es", "asl"], settings.TopStreamLanguages.ToArray());
+        var preferred = MonitorWindow.GetPreferredNames(["es-MX", "es-ES", "ko", "en-AU", "nb-NO", "nn-NO", "zh-Hant-HK"], model.LanguageNames);
+        Assert.Equal(["Spanish", "English", "Norwegian", "Chinese (Hong Kong)"], preferred);
     }
 
     private static MonitorWindowState Create(

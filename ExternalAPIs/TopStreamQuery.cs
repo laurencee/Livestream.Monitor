@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Immutable;
 
 namespace ExternalAPIs
 {
@@ -9,29 +10,23 @@ namespace ExternalAPIs
             Take = 10;
         }
 
-        public string GameName { get; set; }
+        public ImmutableArray<string> GameNames { get; init; } = [];
+        public ImmutableArray<string> Languages { get; init; } = [];
 
-        public bool Equals(TopStreamQuery other)
-        {
-            if (ReferenceEquals(null, other)) return false;
-            if (ReferenceEquals(this, other)) return true;
-            return base.Equals(other) && GameName == other.GameName;
-        }
+        public bool Equals(TopStreamQuery other) =>
+            other is not null && base.Equals(other) && GameNames.AsSpan().SequenceEqual(other.GameNames.AsSpan()) &&
+            Languages.AsSpan().SequenceEqual(other.Languages.AsSpan());
 
-        public override bool Equals(object obj)
-        {
-            if (ReferenceEquals(null, obj)) return false;
-            if (ReferenceEquals(this, obj)) return true;
-            if (obj.GetType() != this.GetType()) return false;
-            return Equals((TopStreamQuery) obj);
-        }
+        public override bool Equals(object obj) => obj is TopStreamQuery other && other.GetType() == GetType() && Equals(other);
 
         public override int GetHashCode()
         {
-            unchecked
-            {
-                return (base.GetHashCode() * 397) ^ (GameName != null ? GameName.GetHashCode() : 0);
-            }
+            var hash = new HashCode();
+            hash.Add(base.GetHashCode());
+            foreach (var name in GameNames) hash.Add(name);
+            foreach (var language in Languages) hash.Add(language);
+
+            return hash.ToHashCode();
         }
     }
 }

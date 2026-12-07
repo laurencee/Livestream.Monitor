@@ -123,20 +123,25 @@ public sealed class TwitchApiClientShould
     public async Task UseTheNewestTopStreamsCursorWhenTheSamePageLoadsOutOfOrder()
     {
         const string CurrentCursor = "current";
+        const string Language = "de";
         var oldResponse = new TaskCompletionSource<StreamsRoot>();
         var currentResponse = new StreamsRoot { Streams = [], Pagination = new() { Cursor = CurrentCursor } };
         client.GetStreams(Arg.Any<GetStreamsQuery>(), Arg.Any<CancellationToken>())
             .Returns(oldResponse.Task, Task.FromResult(currentResponse));
 
-        var oldRequest = sut.GetTopStreams(new TopStreamQuery { Take = 1 });
-        await sut.GetTopStreams(new TopStreamQuery { Take = 1 });
+        var oldRequest = sut.GetTopStreams(new TopStreamQuery { Take = 1, Languages = [Language, "fr"] });
+        await sut.GetTopStreams(new TopStreamQuery { Take = 1, Languages = [Language, "fr"] });
         oldResponse.SetResult(new StreamsRoot { Streams = [], Pagination = new() { Cursor = "old" } });
         await oldRequest;
 
+        await sut.GetTopStreams(new TopStreamQuery { Skip = 1, Take = 1, Languages = [Language, "fr"] });
         await sut.GetTopStreams(new TopStreamQuery { Skip = 1, Take = 1 });
 
         await client.Received(1).GetStreams(
-            Arg.Is<GetStreamsQuery>(query => query.Pagination.After == CurrentCursor),
+            Arg.Is<GetStreamsQuery>(query => query.Pagination.After == CurrentCursor && query.Languages.Contains(Language)),
+            Arg.Any<CancellationToken>());
+        await client.Received(1).GetStreams(
+            Arg.Is<GetStreamsQuery>(query => query.Pagination.After == null && query.Languages.Count == 0),
             Arg.Any<CancellationToken>());
     }
 

@@ -60,17 +60,32 @@ public class KickClientShould
     [Theory]
     public async Task GetTopStreams(int? categoryId)
     {
-        var channelVideosQuery = new GetLivestreamsQuery()
+        if (categoryId.HasValue)
+        {
+            var categories = await sut.GetCategories("Dota");
+            Assert.Contains(categories, category => category.Name == "Dota 2" && category.Id == categoryId);
+        }
+        else
+        {
+            var languages = await sut.GetStreamLanguages();
+            Assert.Contains(languages, language => language.Code == "en" && language.Name == "English");
+        }
+
+        const string Language = "en";
+        var query = new GetLivestreamsQuery()
         {
             CategoryId = categoryId,
+            Language = categoryId.HasValue ? null : Language,
             Sort = LivestreamsSort.ViewerCount,
         };
-        var livestreamsRoot = await sut.GetLivestreams(channelVideosQuery);
+        var livestreamsRoot = await sut.GetLivestreams(query);
 
         Assert.NotNull(livestreamsRoot);
         // The endpoint only returns data for online streams, and an OK response doesn't mean the request was correct.
         Assert.Equal("OK", livestreamsRoot.Message, StringComparer.OrdinalIgnoreCase);
         Assert.NotEmpty(livestreamsRoot.Data);
+        if (categoryId.HasValue) Assert.All(livestreamsRoot.Data, stream => Assert.Equal(categoryId.Value, stream.Category.Id));
+        else Assert.All(livestreamsRoot.Data, stream => Assert.Equal(Language, stream.Language));
     }
 
     [Fact]

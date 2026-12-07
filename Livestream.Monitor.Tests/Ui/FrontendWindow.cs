@@ -35,9 +35,9 @@ internal sealed class FrontendWindow : IDisposable
 
     private readonly UiApplication application;
 
-    private FrontendWindow(UiTestProfile profile) => application = UiApplication.Launch(profile);
+    private FrontendWindow(UiTestProfile profile, int? width) => application = UiApplication.Launch(profile, width);
 
-    public static FrontendWindow Launch(UiTestProfile profile) => new(profile);
+    public static FrontendWindow Launch(UiTestProfile profile, int? width = null) => new(profile, width);
 
     public T WaitFor<T>(
         Func<T> probe,
@@ -249,6 +249,16 @@ internal sealed class FrontendWindow : IDisposable
 
     /// <summary>The element with the automation id, or null when there is none, without waiting.</summary>
     public IUIAutomationElement Find(string automationId) => Find(ById(automationId));
+
+    public IUIAutomationElement[] VisibleListItems(string automationId) =>
+        Find(automationId) is { } list ? Elements(list.FindAll(TreeScope.TreeScope_Children, ItemCondition)) : [];
+
+    public void AssertInsideWindow(string id)
+    {
+        var bounds = Element(id).CurrentBoundingRectangle;
+        var window = Root().CurrentBoundingRectangle;
+        Assert.True(bounds.right > bounds.left && bounds.left >= window.left && bounds.right <= window.right, $"{id} is outside the window.");
+    }
 
     private static IUIAutomationCondition ById(string automationId) => Automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, automationId);
 

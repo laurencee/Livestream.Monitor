@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using ExternalAPIs;
 
 namespace Livestream.Monitor.Core
 {
@@ -22,15 +23,18 @@ namespace Livestream.Monitor.Core
         IReadOnlyDictionary<string, IReadOnlyList<string>> YouTubeLivestreamVideoIds)
     {
         public static Cache Empty { get; } = new(KickAppAccessToken: null, new Dictionary<string, IReadOnlyList<string>>());
+        public CachedStreamLanguages KickStreamLanguages { get; init; }
     }
 
     public sealed record KickAppAccessToken(string Token, DateTimeOffset ExpiresAt);
+    public sealed record CachedStreamLanguages(DateTimeOffset FetchedAt, IReadOnlyList<StreamLanguage> Languages);
 
     public class CacheHandler(string filePath) : ICacheHandler
     {
         public const string CacheFileName = "cache.bin";
 
-        // Increment when the cache format changes; other versions are ignored.
+        // Increment only when older versions could misread the file. They ignore data appended after what they know, so a
+        // section added later must follow every earlier optional section, written even when empty.
         private const int FormatVersion = 1;
         // Cap counts read from the file so a damaged cache can't cause huge allocations.
         private const int MaxEntries = 100_000;
@@ -91,7 +95,14 @@ namespace Livestream.Monitor.Core
                     videoIds[channelId] = ids;
                 }
 
-                return new Cache(kickToken, videoIds);
+                var loaded = new Cache(kickToken, videoIds);
+                if (reader.BaseStream.Position == reader.BaseStream.Length) return loaded;
+
+                var fetchedAt = new DateTimeOffset(reader.ReadInt64(), TimeSpan.Zero);
+                var languages = new StreamLanguage[ReadCount(reader)];
+                for (var i = 0; i < languages.Length; i++) languages[i] = new StreamLanguage(reader.ReadString(), reader.ReadString());
+
+                return loaded with { KickStreamLanguages = new CachedStreamLanguages(fetchedAt, languages) };
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or FormatException or
                                        ArgumentOutOfRangeException)
@@ -132,6 +143,17 @@ namespace Livestream.Monitor.Core
                     writer.Write(channelId);
                     writer.Write(ids.Count);
                     foreach (var id in ids) writer.Write(id);
+                }
+
+                if (data.KickStreamLanguages is { } catalog)
+                {
+                    writer.Write(catalog.FetchedAt.UtcTicks);
+                    writer.Write(catalog.Languages.Count);
+                    foreach (var language in catalog.Languages)
+                    {
+                        writer.Write(language.Code);
+                        writer.Write(language.Name);
+                    }
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

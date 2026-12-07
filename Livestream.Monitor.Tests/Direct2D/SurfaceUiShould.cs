@@ -551,6 +551,9 @@ public sealed class SurfaceUiShould : IDisposable
         var filter = new RectangleF(x: 10, y: 10, width: 150, height: 24);
         ui.Begin(palette, viewport);
         ui.Input("game", "Game filter", "Partial game name...", filter, enter: () => submitted++);
+        ui.Input("language", "Languages", "All languages", filter with { Y = filter.Bottom }, enter: () => submitted++);
+        var arrow = filter with { X = filter.Right - 20, Width = 20 };
+        ui.DropDownButton(id: "game.choices", input: "game", bounds: arrow, frame: filter, action: OpenCheckedMenu, menuId: "checked");
         ui.End();
         ui.MouseDown(new PointF(20, 20));
         ui.MouseUp(new PointF(20, 20));
@@ -562,6 +565,24 @@ public sealed class SurfaceUiShould : IDisposable
         Assert.False(ui.HasMenu);
         Assert.Equal(1, submitted);
         Assert.Equal(1, chosen);
+
+        Assert.True(ui.Key(VirtualKey.F4, shift: false));
+        Assert.True(ui.Key(VirtualKey.Down, shift: false));
+        Assert.True(ui.Key(VirtualKey.Enter, shift: false));
+        Assert.True(ui.HasMenu);
+        Assert.True(ui.Key(VirtualKey.F4, shift: false));
+        Assert.False(ui.HasMenu);
+        Assert.Equal(1, chosen);
+
+        // A late category search completes after the user moves to the language edit.
+        ui.Focus("language");
+        OpenCheckedMenu();
+        Assert.True(ui.Key(VirtualKey.Enter, shift: false));
+        Assert.False(ui.HasMenu);
+        Assert.Equal(2, submitted);
+
+        void OpenCheckedMenu() =>
+            ui.CheckedDropDown("checked", "Categories", filter, "game", [], ["Minecraft"], selected => chosen = selected.Count);
     }
 
     [Theory]

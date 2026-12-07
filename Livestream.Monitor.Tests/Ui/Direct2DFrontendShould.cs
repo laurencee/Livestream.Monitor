@@ -18,8 +18,13 @@ public class Direct2DFrontendShould
     public void ManageFollowedStreamsAndBrowseTopStreamsAndVods()
     {
         using var profile = UiTestProfile.Create();
-        using var window = FrontendWindow.Launch(profile);
+        const int CompactWindowWidth = 570;
+        using var window = FrontendWindow.Launch(profile, CompactWindowWidth);
         RunMainJourney(window);
+
+        var saved = profile.ReadSetting("TopStreamLanguages");
+        Assert.True(saved.HasValue);
+        Assert.Equal(["en", "es"], saved.Value.EnumerateArray().Select(code => code.GetString()));
     }
 
     /// <summary>The main journey through a launched frontend.</summary>
@@ -69,6 +74,8 @@ public class Direct2DFrontendShould
         window.InvokeUntil("page.next", () => window.ShowsText("Page 2"), "Page 2 of the top streams");
         WaitForStreamTile(window, firstPage);
 
+        VerifyTopStreamFilters(window);
+
         // The VOD viewer offers the followed channels and lists a chosen channel's VODs.
         window.InvokeUntil("vod", () => window.Find("vod.channels") != null, "The VOD viewer");
 
@@ -103,6 +110,91 @@ public class Direct2DFrontendShould
             var item = items is [var only] ? only : null;
             seen = $"selected [{string.Join(", ", items.Select(window.DisplayedText))}]";
             return item != null && shown.Contains(window.DisplayedText(item)) ? item : null;
+        }
+    }
+
+    private static void VerifyTopStreamFilters(FrontendWindow window)
+    {
+        const string GameMenu = "game.suggestions";
+        const string LanguageMenu = "language.choices.list";
+        const string Chatting = "Just Chatting";
+        const string Minecraft = "Minecraft";
+
+        window.AssertInsideWindow("language.choices");
+        window.AssertInsideWindow("refresh");
+        window.SetText("game", "Just Chatt");
+        Toggle("game", GameMenu, Chatting, wasChecked: false);
+        WaitForMatches([Chatting], []);
+        Assert.True(window.ShowsText("Page 1"));
+        Toggle("game", GameMenu, Chatting, wasChecked: true);
+        WaitForValue("game", "");
+
+        window.SetText("language", "Engl");
+        Toggle("language", LanguageMenu, "English", wasChecked: false);
+        WaitForMatches([], ["en"]);
+        Toggle("language", LanguageMenu, "English", wasChecked: true);
+        WaitForValue("language", "");
+
+        window.SetText("game", Chatting + ", Minecraf");
+        Toggle("game", GameMenu, Minecraft, wasChecked: false);
+        WaitForValue("game", Chatting + ", " + Minecraft);
+
+        window.SetText("language", "en, Span");
+        Toggle("language", LanguageMenu, "Spanish", wasChecked: false);
+        WaitForValue("language", "English, Spanish");
+        WaitForMatches([Chatting, Minecraft], ["en", "es"]);
+
+        // Switching platforms restores the language preference. Enter both Kick categories directly.
+        var providers = window.OpenItems("provider", "provider", "Top Streams platforms");
+        var kick = providers.Single(item => window.DisplayedText(item) == "Kick");
+        var platformChoice = (IUIAutomationSelectionItemPattern)kick.GetCurrentPattern(UIA_PatternIds.UIA_SelectionItemPatternId);
+        platformChoice.Select();
+        WaitForValue("game", "");
+        WaitForValue("language", "English, Spanish");
+        window.SetText("game", Chatting + ", " + Minecraft);
+        FrontendWindow.Invoke(window.Element("refresh", FrontendWindow.QueryTimeout));
+        WaitForMatches([Chatting, Minecraft], ["en", "es"]);
+
+        void Toggle(
+            string input,
+            string menu,
+            string name,
+            bool wasChecked)
+        {
+            var items = window.OpenItems(input + ".choices", menu, name + " in the filter list", labels => labels.Contains(name));
+            var item = items.Single(choice => window.DisplayedText(choice) == name);
+            var toggle = FrontendWindow.Toggle(item);
+            Assert.Equal(wasChecked ? ToggleState.ToggleState_On : ToggleState.ToggleState_Off, toggle.CurrentToggleState);
+            toggle.Toggle();
+        }
+
+        void WaitForValue(string input, string expected)
+        {
+            window.WaitFor(() => FrontendWindow.Value(window.Element(input)).CurrentValue == expected ? window : null,
+                FrontendWindow.StepTimeout, $"The {input} field to contain '{expected}'");
+        }
+
+        void WaitForMatches(string[] categories, string[] languages)
+        {
+            var description = $"Streams matching categories [{string.Join(", ", categories)}] and languages [{string.Join(", ", languages)}]";
+            window.WaitFor(MatchingTiles, FrontendWindow.QueryTimeout, description);
+
+            IUIAutomationElement[] MatchingTiles()
+            {
+                var tiles = window.VisibleListItems("tiles");
+                if (tiles.Length == 0) return null;
+
+                foreach (var tile in tiles)
+                {
+                    if (categories.Length != 0 && !window.Texts(tile).Intersect(categories).Any()) return null;
+                    if (languages.Length == 0) continue;
+
+                    var status = tile.CurrentItemStatus;
+                    if (!languages.Any(code => status.EndsWith("Broadcast language: " + code, StringComparison.OrdinalIgnoreCase))) return null;
+                }
+
+                return tiles;
+            }
         }
     }
 

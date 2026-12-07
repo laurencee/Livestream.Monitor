@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -29,6 +30,9 @@ public class KickApiClient : IApiClient
     private readonly ICacheHandler cacheHandler;
     private readonly Func<Task<AuthResponse>> requestAccessToken;
     private readonly HashSet<ChannelIdentifier> monitoredChannels = [];
+    private readonly ConcurrentDictionary<string, int> categoryIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim languageRefresh = new(1);
+    private DateTimeOffset retryLanguagesAfter;
 
     public KickApiClient(IKickReadonlyClient client, ICacheHandler cacheHandler)
         : this(client, cacheHandler, RequestAccessToken)
@@ -46,7 +50,7 @@ public class KickApiClient : IApiClient
     public bool HasChatSupport => true;
     public bool HasVodViewerSupport => false;
     public bool HasTopStreamsSupport => true;
-    public bool HasTopStreamGameFilterSupport => false;
+    public bool HasTopStreamGameFilterSupport => true;
     public bool HasFollowedChannelsQuerySupport => false;
     public bool IsAuthorized { get; private set; }
     public bool CanAuthorizeWithoutUserInput => true;
@@ -208,19 +212,96 @@ so we might as well just do machine-to-machine auth
     public Task<IReadOnlyCollection<VodDetails>> GetVods(VodQuery vodQuery) =>
         throw new NotImplementedException();
 
+    public async Task<IReadOnlyList<StreamLanguage>> GetStreamLanguages()
+    {
+        // Two callers arriving at expiry must share the refresh and the resulting cache entry.
+        await languageRefresh.WaitAsync();
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var cached = cacheHandler.Cache.KickStreamLanguages;
+            var lifetime = TimeSpan.FromDays(7);
+            if (cached is { Languages.Count: > 0 } && now - cached.FetchedAt < lifetime) return cached.Languages;
+
+            if (now >= retryLanguagesAfter)
+            {
+                try
+                {
+                    var response = await client.GetStreamLanguages();
+                    var languages = response?.Where(language => !string.IsNullOrWhiteSpace(language?.Code) && !string.IsNullOrWhiteSpace(language.Name))
+                        .DistinctBy(language => language.Code, StringComparer.OrdinalIgnoreCase).ToArray();
+                    if (languages is { Length: > 0 })
+                    {
+                        var refreshed = new CachedStreamLanguages(now, languages);
+                        cacheHandler.Update(cache => cache with { KickStreamLanguages = refreshed });
+                        return languages;
+                    }
+                }
+                catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or TimeoutException or JsonException)
+                {
+                    // The stream API can still work when the website's language picker is unavailable.
+                }
+
+                var retryDelay = TimeSpan.FromHours(1);
+                retryLanguagesAfter = now + retryDelay;
+            }
+
+            return cached is { Languages.Count: > 0 } ? cached.Languages : OfflineLanguages.Values;
+        }
+        finally
+        {
+            languageRefresh.Release();
+        }
+    }
+
+    private static class OfflineLanguages
+    {
+        // Cold-cache fallback from https://kick.com/stream/languages
+        private const string Codes = "af sq ar hy ast eu bn bs bg ca zh hr cs da nl en en-IN fil fi fr ka de el he hi hu id it ja kn kk ko ku la lt " +
+                                     "ml mr mn ne fa pl pt pa qu ro ru sr sk so st es sv ta te th tr uk ur fy";
+        internal static readonly StreamLanguage[] Values = StreamLanguage.FromCodes(Codes);
+    }
+
     public async Task<TopStreamsResponse> GetTopStreams(TopStreamQuery topStreamQuery)
     {
         if (!IsAuthorized) return new TopStreamsResponse();
 
-        var query = new GetLivestreamsQuery()
+        var categoryIdsToQuery = new HashSet<int?>();
+        foreach (var name in topStreamQuery.GameNames)
         {
-            Sort = LivestreamsSort.ViewerCount,
-            Limit = topStreamQuery.Take,
-            // todo categoryid lookup from topStreamQuery.GameName
-        };
-        var livestreamsRoot = await WithTokenRenewal(() => client.GetLivestreams(query));
+            if (!categoryIds.TryGetValue(name, out var id))
+            {
+                await GetKnownGameNames(name);
+                if (!categoryIds.TryGetValue(name, out id)) continue;
+            }
 
-        var livestreamModels = livestreamsRoot.Data.Select(x =>
+            categoryIdsToQuery.Add(id);
+        }
+
+        if (topStreamQuery.GameNames.IsEmpty) categoryIdsToQuery.Add(null);
+        if (categoryIdsToQuery.Count == 0) return new TopStreamsResponse();
+
+        // The viewer-ranked endpoint accepts one category and language per request. Its top N from each
+        // combination contain the overall top N. https://api.kick.com/swagger/doc.yaml
+        var streams = new List<ExternalAPIs.Kick.Dto.Livestream>();
+        var languages = topStreamQuery.Languages.IsEmpty ? [null] : topStreamQuery.Languages;
+        foreach (var categoryId in categoryIdsToQuery)
+        foreach (var language in languages)
+        {
+            var query = new GetLivestreamsQuery
+            {
+                CategoryId = categoryId,
+                Language = language,
+                Sort = LivestreamsSort.ViewerCount,
+                Limit = topStreamQuery.Take,
+            };
+
+            var response = await WithTokenRenewal(() => client.GetLivestreams(query));
+            streams.AddRange(response.Data);
+        }
+
+        var ranked = streams.OrderByDescending(stream => stream.ViewerCount).DistinctBy(stream => stream.BroadcasterUserId).Take(topStreamQuery.Take);
+        var livestreamModels = ranked.Select(x =>
         {
             var broadcasterUserId = x.BroadcasterUserId.ToString();
             var channelIdentifier = new ChannelIdentifier(this, broadcasterUserId)
@@ -251,9 +332,15 @@ so we might as well just do machine-to-machine auth
         };
     }
 
-    // TODO - use /categories endpoint when it's working
-    public Task<List<string>> GetKnownGameNames(string filterGameName) =>
-        throw new NotImplementedException();
+    public async Task<List<string>> GetKnownGameNames(string filterGameName)
+    {
+        if (!IsAuthorized) return [];
+
+        var categories = await WithTokenRenewal(() => client.GetCategories(filterGameName?.Trim()));
+        foreach (var category in categories) categoryIds[category.Name] = category.Id;
+
+        return categories.ConvertAll(static category => category.Name);
+    }
 
     public Task<List<LivestreamQueryResult>> GetFollowedChannels(string userName) =>
         throw new NotImplementedException();

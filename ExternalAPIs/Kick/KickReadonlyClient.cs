@@ -32,7 +32,7 @@ public class KickReadonlyClient : IKickReadonlyClient
             queryParams.Add($"category_id={query.CategoryId}");
 
         if (query.Language != null)
-            queryParams.Add($"language={query.Language}");
+            queryParams.Add($"language={Uri.EscapeDataString(query.Language)}");
 
         if (query.Page > 1)
             queryParams.Add($"page={query.Page}");
@@ -99,6 +99,32 @@ public class KickReadonlyClient : IKickReadonlyClient
             Data = responses.SelectMany(x => x.Data).ToList(),
             Message = responses[0].Message,
         };
+    }
+
+    // The website's broadcast language picker is public. Never send the API access token to this host.
+    public async Task<List<StreamLanguage>> GetStreamLanguages()
+    {
+        var timeout = TimeSpan.FromSeconds(3);
+
+        using var deadline = new CancellationTokenSource(timeout);
+        return await HttpClientExtensions.ExecuteRequest<List<StreamLanguage>>(RequestConstants.StreamLanguagesEndpoint, deadline.Token);
+    }
+
+    public async Task<List<Category>> GetCategories(string name)
+    {
+        var request = RequestConstants.CategoriesEndpoint;
+        if (!string.IsNullOrEmpty(name))
+        {
+            // Kick's category name search accepts 3–100 characters. https://api.kick.com/swagger/doc.yaml
+            const int MinimumNameLength = 3;
+            const int MaximumNameLength = 100;
+            if (name.Length is < MinimumNameLength or > MaximumNameLength) return [];
+
+            request += "?name=" + Uri.EscapeDataString(name);
+        }
+
+        var response = await ExecuteRequest<ResponseRoot<List<Category>>>(request);
+        return response.Data ?? [];
     }
 
     public async Task<string> FindProfilePictureUrl(long userId, CancellationToken cancellationToken)

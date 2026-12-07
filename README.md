@@ -41,7 +41,7 @@ The application folder must be writable, and versions before 3.3.0 need one manu
 ## General Features
 * Add your favourite livestreams to be monitored from **Twitch**, **YouTube** or **Kick** by their channel names (end part of the url)
   * Import your existing Twitch follow list via the Import button to get up and running quickly.
-* View **Top Streams** for Twitch and Kick. Filter Twitch top streams by category (Kick support coming soon).
+* View **Top Streams** for Twitch and Kick. Filter streams by language and category on either platform.
 * **VOD browser** to see previously recorded broadcasts/uploads for supported platforms.
   * You don't have to be monitoring channels to view their VODs.
   * Click a VOD tile to launch it in your configured player. Right click to copy its URL or open it in your browser.

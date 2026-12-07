@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Net;
 using ExternalAPIs;
@@ -125,6 +126,8 @@ internal sealed class MonitorWindowState
             // The list restarts its refresh failure count each time it is shown.
             if (value == MonitorPage.Followed && field != MonitorPage.Followed) failedAutomaticRefreshes = 0;
             field = value;
+            loadedStreamLanguages = null;
+            LanguageNames.Clear();
             InvalidateGameSuggestions();
             InvalidateContentQuery();
         }
@@ -157,6 +160,10 @@ internal sealed class MonitorWindowState
     public LivestreamModel? SelectedStream =>
         SelectedIndex >= 0 && SelectedIndex < Rows.Count ? Rows[SelectedIndex] : null;
     public event Action? Changed;
+    public event Action? StreamLanguagesLoaded;
+    private IReadOnlyList<StreamLanguage>? loadedStreamLanguages;
+    internal Dictionary<string, string> LanguageNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal ImmutableArray<string> SelectedLanguageCodes => [.. SettingsHandler.Settings.TopStreamLanguages.Where(code => code != null && LanguageNames.ContainsKey(code))];
     public event Action<LivestreamModel>? StreamOnline;
 
     internal LivestreamModel? FindLiveFollowedStream(StreamNotificationTarget target)
@@ -446,7 +453,7 @@ internal sealed class MonitorWindowState
         if (generation == gameSuggestionGeneration && Page == MonitorPage.TopStreams) publish(games);
     }
 
-    public async Task QueryTop(IApiClient api, string category)
+    public async Task QueryTop(IApiClient api, ImmutableArray<string> categories)
     {
         InvalidateGameSuggestions();
 
@@ -473,11 +480,23 @@ internal sealed class MonitorWindowState
             if (!api.IsAuthorized) await api.Authorize(dialogs);
             if (!IsCurrent()) return;
 
+            var languages = await api.GetStreamLanguages();
+            if (!IsCurrent()) return;
+
+            if (!ReferenceEquals(languages, loadedStreamLanguages))
+            {
+                LanguageNames.Clear();
+                foreach (var language in languages) LanguageNames[language.Code] = language.Name;
+                loadedStreamLanguages = languages;
+                StreamLanguagesLoaded?.Invoke();
+            }
+
             var query = new TopStreamQuery
             {
                 Skip = PageNumber * topStreamsPageSize,
                 Take = topStreamsPageSize,
-                GameName = api.HasTopStreamGameFilterSupport ? category : null,
+                GameNames = api.HasTopStreamGameFilterSupport ? categories : [],
+                Languages = SelectedLanguageCodes,
             };
 
             var result = await api.GetTopStreams(query);

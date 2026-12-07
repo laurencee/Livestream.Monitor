@@ -114,7 +114,8 @@ namespace ExternalAPIs.TwitchTv.Helix
                 if (getGamesQuery.GameNames.Count > MaxItemsPerQuery)
                     throw new ArgumentException($"Max allowed game names is {MaxItemsPerQuery}, attempted to query {getGamesQuery.GameNames.Count}");
 
-                request = request.AppendQueryStringValues("name", getGamesQuery.GameNames);
+                var names = getGamesQuery.GameNames.Select(Uri.EscapeDataString);
+                request = request.AppendQueryStringValues("name", names);
             }
 
             var gamesRoot = await ExecuteRequest<GamesRoot>(request, cancellationToken);
@@ -194,7 +195,7 @@ namespace ExternalAPIs.TwitchTv.Helix
             if (string.IsNullOrEmpty(searchCategory))
                 throw new ArgumentException("Value cannot be null or empty.", nameof(searchCategory));
 
-            var request = RequestConstants.SearchCategories + "?query=" + searchCategory;
+            var request = RequestConstants.SearchCategories + "?query=" + Uri.EscapeDataString(searchCategory);
 
             var topCategoriesRoot = await ExecuteRequest<TopCategoriesRoot>(request, cancellationToken);
             return topCategoriesRoot.TopCategories;

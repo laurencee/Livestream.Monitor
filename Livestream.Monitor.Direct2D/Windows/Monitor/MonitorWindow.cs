@@ -20,7 +20,7 @@ using Livestream.Monitor.Model.Monitoring;
 namespace Livestream.Monitor.Direct2D.Windows.Monitor;
 
 /// <summary> Main app window </summary>
-internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
+internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
 {
     private const int ControlPadding = 5;
     private const int NoticeHeight = 30;
@@ -189,6 +189,11 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
             (_, _) => palette = Theme.Create(state.SettingsHandler.Settings);
 
         state.StreamOnline += NotifyOnline;
+        state.StreamLanguagesLoaded += () =>
+        {
+            Ui.CloseMenu(LanguageMenuId);
+            RestoreFilterText("language");
+        };
         state.StreamsModel.CategoryChangeNotification += AddNotification;
 
         if (Program.MonitorName == null)
@@ -237,7 +242,7 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
         if (actionFeedback.Tick(now)) NeedsPaint = true;
         UpdatePreview(now);
 
-        if (gameSuggestionsDue != 0 && now >= gameSuggestionsDue) _ = FindGames();
+        if (gameSuggestionsDue != 0 && now >= gameSuggestionsDue) _ = FindGames(automatic: true);
 
         if (vodQueryDue != 0 && now >= vodQueryDue)
         {
@@ -561,56 +566,15 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
 
         if (state.Page == MonitorPage.TopStreams)
         {
-            Ui.Text("Game Filter", new RectangleF(x: 133, y: y, width: 63, height: Height));
-            var gameBounds = new RectangleF(x: 201, y: y, width: 175, height: Height);
-            Ui.Input(
-                "game",
-                "Game filter",
-                "Partial game name...",
-                gameBounds,
-                _ =>
-                {
-                    CancelGameSuggestions();
-                    gameSuggestionsDue = Environment.TickCount64 + GameSuggestionDelayMilliseconds;
-                },
-                () =>
-                {
-                    CancelGameSuggestions();
-                    Ui.CloseMenu();
-                    QueueQuery();
-                },
-                SelectedProvider.HasTopStreamGameFilterSupport,
-                clear: true,
-                trailing: DropDownArrowWidth
-            );
-            var choicesBounds = gameBounds with { X = gameBounds.Right - DropDownArrowWidth, Width = DropDownArrowWidth };
-            Ui.DropDownButton(
-                id: "game.choices",
-                input: "game",
-                bounds: choicesBounds,
-                frame: gameBounds,
-                action: () => _ = FindGames(),
-                menuId: GameSuggestionsMenuId,
-                enabled: SelectedProvider.HasTopStreamGameFilterSupport,
-                name: "Find games"
-            );
-
-            // One tooltip covers the input and its choices button.
-            if (SelectedProvider.HasTopStreamGameFilterSupport)
-            {
-                const string GameToolTip = "Filter to show only streams from a particular game. You can type a " +
-                                           "partial game name to search for any matching game names from twitch.";
-
-                Ui.ToolTip(id: "game", gameBounds, GameToolTip);
-            }
+            DrawTopStreamFilters();
 
             const float RefreshGlyphSize = 15;
-            var refreshBounds = new RectangleF(x: 381, y: y, width: 22, height: Height);
+            var refreshBounds = new RectangleF(x: LanguageBounds.Right + ControlPadding, y: y, width: RefreshButtonWidth, height: Height);
             Ui.Button(
                 id: "refresh",
                 text: "↻",
                 refreshBounds,
-                action: () => _ = Query(),
+                action: ApplyTopStreamFilters,
                 enabled: !state.Busy,
                 size: RefreshGlyphSize,
                 toolTip: "Refresh Top Streams",
@@ -1089,8 +1053,11 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
 
     private static string RecordedDate(VodDetails vod) => vod.RecordedAt.ToString("MMM dd, yyyy", RecordedDateCulture);
 
-    private static string TopStreamStatus(LivestreamModel stream) =>
-        ItemStatus(stream.Description, stream.Game, stream.Viewers.ToString(CultureInfo.CurrentCulture) + " viewers");
+    private static string TopStreamStatus(LivestreamModel stream)
+    {
+        var language = string.IsNullOrEmpty(stream.BroadcasterLanguage) ? null : "Broadcast language: " + stream.BroadcasterLanguage;
+        return ItemStatus(stream.Description, stream.Game, stream.Viewers.ToString(CultureInfo.CurrentCulture) + " viewers", language);
+    }
 
     private static string VodStatus(VodDetails vod)
     {
@@ -1380,7 +1347,8 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
         preview?.Hide();
         hoveredRow = -1;
 
-        if (Ui.Value("game").Length != 0) Ui.SetValue("game", "");
+        selectedCategories = [];
+        if (Ui.Value("game").Length != 0) RestoreFilterText("game");
 
         if (state.Page == MonitorPage.Vods || page == MonitorPage.Vods)
         {
@@ -1410,6 +1378,7 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
 
         vodTypeIndex = 0;
         state.Page = page;
+        if (page == MonitorPage.TopStreams) RestoreFilterText("language");
         state.PageNumber = 0;
         state.SelectedIndex = -1;
         scrollOffset = 0;
@@ -1429,6 +1398,12 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
         _ = Query();
     }
 
+    private void QueueTopStreamFilterQuery()
+    {
+        scrollOffset = 0;
+        QueueQuery();
+    }
+
     private void QueueQuery()
     {
         state.InvalidateContentQuery();
@@ -1437,12 +1412,7 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
 
     private Task Query()
     {
-        if (state.Page == MonitorPage.TopStreams)
-        {
-            CloseGameSuggestions();
-            return state.QueryTop(SelectedProvider, Ui.Value("game"));
-        }
-
+        if (state.Page == MonitorPage.TopStreams) return state.QueryTop(SelectedProvider, selectedCategories);
         if (state.Page != MonitorPage.Vods) return state.Refresh();
 
         var provider = SelectedProvider;
@@ -1486,53 +1456,8 @@ internal sealed class MonitorWindow : CanvasWindow, INotificationHandler
     private void CancelGameSuggestions()
     {
         state.InvalidateGameSuggestions();
-        CloseGameSuggestions();
-    }
-
-    private void CloseGameSuggestions()
-    {
         gameSuggestionsDue = 0;
         Ui.CloseMenu(GameSuggestionsMenuId);
-    }
-
-    private async Task FindGames()
-    {
-        gameSuggestionsDue = 0;
-
-        if (IsClosed || HasDialog || state.Page != MonitorPage.TopStreams || !SelectedProvider.HasTopStreamGameFilterSupport) return;
-
-        var provider = SelectedProvider;
-        var filter = Ui.Value("game");
-
-        try
-        {
-            await state.QueryGameSuggestions(provider, filter, ShowGames);
-        }
-        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
-        {
-            // Search suggestions are optional; typed game filters remain usable during provider outages.
-        }
-
-        void ShowGames(IReadOnlyList<string> suggestions)
-        {
-            if (IsClosed || HasDialog || Ui.HasMenu || SelectedProvider != provider || Ui.Value("game") != filter) return;
-            if (suggestions.Count == 0) return;
-
-            // Below the game filter input and its choices button.
-            Ui.DropDown(
-                GameSuggestionsMenuId,
-                "Game suggestions",
-                new RectangleF(x: 201, y: ToolbarTop, width: 175, height: ToolbarControlHeight),
-                suggestions,
-                index =>
-                {
-                    Ui.SetValue("game", suggestions[index]);
-                    CancelGameSuggestions();
-                    QueueQuery();
-                },
-                input: "game"
-            );
-        }
     }
 
     private void ShowKnownStreams()

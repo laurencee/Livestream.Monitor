@@ -1162,9 +1162,9 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
 
         if (key == VirtualKey.Tab && MenuTakesTab) key = shift ? VirtualKey.Up : VirtualKey.Down;
 
-        // With no suggestion highlighted, Enter goes to the list's input below.
-        if (key == VirtualKey.Enter && menu is { Input: { } listInput, Selected: < 0 } &&
-            inputs.TryGetValue(listInput, out var suggestionInput) && suggestionInput.Handle == Win32.GetFocus())
+        // An unhighlighted list, or a late result for a different edit, must not consume the focused input's Enter.
+        if (key == VirtualKey.Enter && menu is { Input: { } listInput } suggestions && HasFocusedInput &&
+            (suggestions.Selected < 0 || !HasFocus(listInput)))
         {
             menu = null;
         }
@@ -1443,7 +1443,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     }
 
     /// <summary>
-    /// On F4, Alt+Down or Alt+Up: opens the focused combo box, or closes its list and chooses the highlighted item.
+    /// On F4, Alt+Down or Alt+Up: opens the focused combo box, or closes its list and chooses the highlighted item unless it is checkable.
     /// A focused text input does the same with its drop-down button's list, keeping the focus.
     /// False when neither has the focus, the button is unavailable or another widget's menu is open.
     /// </summary>
@@ -1468,11 +1468,11 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         // another menu is open or the widget is not drawn, e.g. while disabled or covered.
         bool ToggleList(string menuId, Widget? opener)
         {
-            // Closing chooses the highlighted item; clearing the menu first also closes a list kept open after a choice.
+            // Closing accepts a highlighted single choice. Checked items toggle only on explicit activation.
             if (menu is { } list && list.Id == menuId)
             {
                 menu = null;
-                Choose(list, list.Selected);
+                if (list.Selected >= 0 && !list.Choices[list.Selected].Checkable) Choose(list, list.Selected);
                 return true;
             }
 
@@ -1600,6 +1600,41 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         ShowMenu(id, control, items, chosen, MenuKind.DropDown, ListMenuStyle, name, input);
     }
 
+    public void CheckedDropDown(
+        string id,
+        string name,
+        RectangleF bounds,
+        string input,
+        IEnumerable<string> selectedValues,
+        IEnumerable<string> choices,
+        Action<IReadOnlyList<string>> changed,
+        IReadOnlyList<string>? preferred = null)
+    {
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var selected = selectedValues.Distinct(comparer).ToList();
+        var options = selected.Union(choices, comparer).ToArray();
+        var pinned = preferred?.Intersect(options, comparer).ToArray() ?? [];
+        var items = pinned.Concat(options.Except(pinned, comparer)).Select((text, index) => new MenuChoice(
+            Text: text,
+            Checked: selected.Contains(text, comparer),
+            Checkable: true,
+            SeparatorBefore: pinned.Length > 0 && index == pinned.Length)).ToArray();
+        if (items.Length == 0) return;
+
+        var style = ListMenuStyle with { TextInset = ListMenuStyle.TextInset + MenuCheckWidth };
+        ShowMenu(id, bounds, items, Toggle, MenuKind.DropDown, style, name, input, keepOpen: true);
+
+        void Toggle(int index)
+        {
+            var item = items[index];
+            items[index] = item with { Checked = !item.Checked };
+            if (item.Checked) selected.Remove(item.Text);
+            else selected.Add(item.Text);
+
+            changed(selected);
+        }
+    }
+
     /// <summary>Shows a context menu near the anchor and returns its natural size. A null anchor fills the viewport.</summary>
     public SizeF Popup(
         string id,
@@ -1620,7 +1655,8 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         MenuKind kind,
         MenuStyle style,
         string name = "",
-        string? input = null)
+        string? input = null,
+        bool keepOpen = false)
     {
         var placement = anchor.GetValueOrDefault();
         var minimumWidth = kind == MenuKind.ContextMenu ? 0 : placement.Width;
@@ -1631,7 +1667,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             choices: choices,
             selected: -1,
             changed: chosen,
-            keepOpen: false,
+            keepOpen: keepOpen,
             kind: kind,
             style: style,
             width: width
@@ -1876,6 +1912,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             }
 
             var textBounds = row with { X = left + style.TextInset, Width = textWidth };
+            if (choice.SeparatorBefore) Fill(row with { Height = 1 }, Palette.Border);
             var color = choice.Enabled ? Palette.Text : disabledText;
 
             // A checked item's tick uses the accent and is centred in its own column, so labels line up whether or not an item
@@ -1977,7 +2014,8 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         bool Checked = false,
         string? ToolTip = null,
         bool Checkable = false,
-        bool ShowToolTipWhenDisabled = false);
+        bool ShowToolTipWhenDisabled = false,
+        bool SeparatorBefore = false);
 
     private sealed class TextInput
     {
