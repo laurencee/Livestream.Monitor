@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+#Requires -Version 7.2
 [CmdletBinding()]
 param(
     [string]$ArchiveDirectory = (Join-Path $PSScriptRoot 'artifacts'),
@@ -13,6 +13,25 @@ function Invoke-NativeCommand([string]$Path, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($Path)) failed with exit code $LASTEXITCODE." }
 }
 
+function Write-ReleaseZip([IO.FileInfo]$Executable, [string]$Destination) {
+    $zip = [IO.Compression.ZipFile]::Open($Destination, 'Create')
+    try {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $zip, $Executable.FullName, $Executable.Name, [IO.Compression.CompressionLevel]::SmallestSize)
+    } finally { $zip.Dispose() }
+
+    $zip = [IO.Compression.ZipFile]::OpenRead($Destination)
+    try {
+        $stream = $zip.GetEntry($Executable.Name).Open()
+        try { $archivedHash = (Get-FileHash -InputStream $stream).Hash }
+        finally { $stream.Dispose() }
+    } finally { $zip.Dispose() }
+
+    if ($archivedHash -ne (Get-FileHash -LiteralPath $Executable.FullName).Hash) {
+        throw "ZIP verification failed for $Destination."
+    }
+}
+
 # Copies only the file, leaving personal settings, stream lists and logs in the folder in place.
 function Copy-FileToFolder([string]$File, [string]$Folder) {
     [void][IO.Directory]::CreateDirectory($Folder)
@@ -21,9 +40,6 @@ function Copy-FileToFolder([string]$File, [string]$Folder) {
 
 $archivePath = [IO.Path]::GetFullPath($ArchiveDirectory, $PSScriptRoot)
 $publishPath = [IO.Path]::GetFullPath($PublishDirectory, $PSScriptRoot)
-$sevenZip = (Get-Command 7z.exe -CommandType Application -ErrorAction Ignore)?.Source ??
-            (Join-Path $env:ProgramFiles '7-Zip\7z.exe')
-if (!(Test-Path -LiteralPath $sevenZip -PathType Leaf)) { throw '7-Zip must be installed or 7z.exe available on PATH.' }
 
 if (!('LivestreamUpdateCompression' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -82,7 +98,7 @@ foreach ($process in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
     if ($process.Path -in $publishedExecutables) { throw "Close $($process.Path) before releasing a new build." }
 }
 
-$stagingPath = Join-Path ([IO.Path]::GetTempPath()) "Livestream.Monitor.Release-$([Guid]::NewGuid().ToString('N'))"
+$stagingPath = Join-Path $archivePath ".staging-$([Guid]::NewGuid().ToString('N'))"
 $previousPath = $env:Path
 try {
     $assemblies = Join-Path $stagingPath 'assemblies'
@@ -119,13 +135,11 @@ try {
     Rename-Item -LiteralPath (Join-Path $output $launcherName) -NewName "$name.exe"
     $executable = Get-Item -LiteralPath (Join-Path $output "$name.exe")
 
-    # Create a new archive in staging: adding to an existing archive would update it instead of replacing it.
     $version = [Version]$executable.VersionInfo.FileVersion
     $releaseVersion = $version.ToString($version.Revision -eq 0 ? 3 : 4)
-    $archiveName = "$name.$releaseVersion.7z"
+    $archiveName = "$name.$releaseVersion.zip"
     $archive = Join-Path $stagingPath $archiveName
-    Invoke-NativeCommand $sevenZip @('a', '-mx=9', $archive, $executable.FullName)
-    Invoke-NativeCommand $sevenZip @('t', $archive)
+    Write-ReleaseZip $executable $archive
 
     $framework = & dotnet msbuild $launcher '-getProperty:TargetFramework' '-nologo'
     if ($LASTEXITCODE -ne 0 -or $framework -notmatch '^net(\d+)\.') { throw "Unable to determine runtime for $name." }
@@ -149,9 +163,7 @@ try {
     $standaloneExecutable = Get-Item -LiteralPath (Join-Path $standalone "$name.exe")
     $standaloneArchiveName = "$name.$releaseVersion.win-standalone-x64.zip"
     $standaloneArchive = Join-Path $stagingPath $standaloneArchiveName
-    # 7-Zip's default zip level: the maximum level takes several times as long for an archive about 1% smaller.
-    Invoke-NativeCommand $sevenZip @('a', '-tzip', '-mx=5', $standaloneArchive, $standaloneExecutable.FullName)
-    Invoke-NativeCommand $sevenZip @('t', $standaloneArchive)
+    Write-ReleaseZip $standaloneExecutable $standaloneArchive
     $standaloneUpdate = Join-Path $stagingPath "$name.$releaseVersion.win-standalone-x64.exe.br"
     Write-UpdatePayload $standaloneExecutable.FullName $standaloneUpdate
 
