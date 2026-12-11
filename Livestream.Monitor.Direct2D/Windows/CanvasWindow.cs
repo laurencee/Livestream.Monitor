@@ -149,10 +149,16 @@ internal abstract class CanvasWindow : DesktopWindow
         return painter.MeasureWrapped(text, width, style);
     }
 
-    protected float MeasureFirstTwoLines(string text, float width, float fontSize)
+    protected float MeasureWholeLines(
+        string text,
+        float width,
+        float fontSize,
+        FontWeight weight,
+        float limit,
+        int maxLineCount)
     {
-        var style = new TextStyle(fontSize);
-        return painter.MeasureFirstTwoLines(text, width, style);
+        var style = new TextStyle(fontSize, weight);
+        return painter.MeasureWholeLines(text, width, style, limit, maxLineCount);
     }
 
     internal float MeasureWidth(string text, float fontSize, FontWeight weight = FontWeight.Normal)
@@ -599,7 +605,7 @@ internal abstract class CanvasWindow : DesktopWindow
 
         if (region is not { } active || toolTipSuppressed || now < toolTipDue) return;
 
-        var obstacle = upcomingObstacle ?? ToolTipObstacle;
+        var obstacle = active.CoversObstacle ? Rectangle.Empty : upcomingObstacle ?? ToolTipObstacle;
         if (active.Text == toolTipText && obstacle == toolTipObstacle) return;
 
         // Keep the opening pointer as the placement anchor while the tooltip is open.

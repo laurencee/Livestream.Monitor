@@ -454,13 +454,16 @@ internal sealed unsafe class D2DDeviceContext(void* pointer) : ComObject(pointer
         bool isClipped)
     {
         const uint Clip = 2;
+        // Draws colour fonts such as Segoe UI Emoji in colour instead of in the brush colour.
+        const uint EnableColorFont = 4;
+        var options = isClipped ? Clip | EnableColorFont : EnableColorFont;
         var draw = (delegate* unmanaged<void*, Vector2, void*, void*, uint, void>)Methods[DrawTextLayoutSlot];
         draw(
             Pointer,
             origin,
             layout.Pointer,
             brush.Pointer,
-            isClipped ? Clip : 0);
+            options);
     }
 
     /// <summary>Clips to the rectangle without antialiasing until <see cref="PopAxisAlignedClip"/>.</summary>
@@ -612,14 +615,26 @@ internal sealed unsafe class DWriteTextLayout(void* pointer) : ComObject(pointer
     private const int GetMetricsSlot = 60;
     private const int GetOverhangMetricsSlot = 61;
 
-    private float? firstTwoLinesHeight;
+    // The last measured limits and their height; a tile asks every frame with the same limits.
+    private float wholeLinesLimit = float.NaN;
+    private int wholeLinesMaxLineCount;
+    private float wholeLinesHeight;
 
-    public float GetFirstTwoLinesHeight() => firstTwoLinesHeight ??= MeasureFirstTwoLines();
+    /// <summary>The height of the leading whole lines, up to the maximum count, that fit within the limit.</summary>
+    public float GetWholeLinesHeight(float limit, int maxLineCount)
+    {
+        if (limit.Equals(wholeLinesLimit) && maxLineCount == wholeLinesMaxLineCount) return wholeLinesHeight;
 
-    private float MeasureFirstTwoLines()
+        wholeLinesHeight = MeasureWholeLines(limit, maxLineCount);
+        wholeLinesLimit = limit;
+        wholeLinesMaxLineCount = maxLineCount;
+        return wholeLinesHeight;
+    }
+
+    private float MeasureWholeLines(float limit, int maxLineCount)
     {
         var metrics = GetMetrics();
-        if (metrics.LineCount <= 2) return metrics.Height;
+        if (metrics.Height <= limit && metrics.LineCount <= maxLineCount) return metrics.Height;
 
         const int StackLimit = 64;
         var lineCount = checked((int)metrics.LineCount);
@@ -627,7 +642,15 @@ internal sealed unsafe class DWriteTextLayout(void* pointer) : ComObject(pointer
         var get = (delegate* unmanaged<void*, DWriteLineMetrics*, uint, out uint, int>)Methods[GetLineMetricsSlot];
         fixed (DWriteLineMetrics* buffer = lines) Check(get(Pointer, buffer, metrics.LineCount, out _));
 
-        return lines[0].Height + lines[1].Height;
+        var height = 0f;
+        foreach (var line in lines[..Math.Min(lineCount, maxLineCount)])
+        {
+            if (height + line.Height > limit) break;
+
+            height += line.Height;
+        }
+
+        return height;
     }
 
     public DWriteTextMetrics GetMetrics()

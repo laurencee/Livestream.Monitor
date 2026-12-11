@@ -2,10 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using ExternalAPIs;
 using ExternalAPIs.Youtube;
 using ExternalAPIs.Youtube.Dto;
+using ExternalAPIs.Youtube.Query;
 using Livestream.Monitor.Core;
 using Livestream.Monitor.Model.ApiClients;
 using Livestream.Monitor.Model.Monitoring;
@@ -148,6 +151,56 @@ public sealed class YoutubeApiClientShould : IDisposable
         Assert.False(completeResult.LivestreamModel.Live);
     }
 
+    [Fact]
+    public async Task ListVodsOfATypeWithoutRepeatedChannelLookupsOrErrorsForNoneAndDateStreamsFromTheirStart()
+    {
+        // A followed channel's playlist comes from its ID; YouTube has no playlist for a type the channel lacks.
+        var notFound = new HttpRequestWithStatusException(HttpStatusCode.NotFound, "Not found.");
+        youtubeClient.GetPlaylistItems(Arg.Is<PlaylistItemsQuery>(query => query.PlaylistId == "UUSHchannel"), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<PlaylistItemsRoot>(notFound));
+
+        var shorts = await sut.GetVods(new VodQuery { StreamDisplayName = "@channel", VodTypes = ["Shorts"] });
+
+        Assert.Empty(shorts.Vods);
+        Assert.False(shorts.HasNextPage);
+
+        // Another channel's handle is looked up once, and an empty page needs no video lookup.
+        youtubeClient.GetChannelDetailsFromHandle("@other", Arg.Any<CancellationToken>())
+            .Returns(new ChannelsRoot { Items = [new Channel { Id = "UCother" }] });
+        youtubeClient.GetPlaylistItems(Arg.Is<PlaylistItemsQuery>(query => query.PlaylistId == "UULPother"), Arg.Any<CancellationToken>())
+            .Returns(new PlaylistItemsRoot { Items = [] });
+
+        var popularQuery = new VodQuery { StreamDisplayName = "@other", VodTypes = ["Videos"], SortOrder = VodSortOrder.Popular };
+        await sut.GetVods(popularQuery);
+        var popular = await sut.GetVods(popularQuery);
+
+        Assert.Empty(popular.Vods);
+        await youtubeClient.Received(1).GetChannelDetailsFromHandle("@other", Arg.Any<CancellationToken>());
+        await youtubeClient.DidNotReceive().GetChannelDetailsFromIds(Arg.Any<List<string>>(), Arg.Any<CancellationToken>());
+        await youtubeClient.DidNotReceive().GetVideosDetails(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>());
+
+        // Streams date from their start, or their scheduled start while upcoming; uploads date from publishing.
+        var published = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var started = published.AddDays(3);
+        var pastStream = new LiveStreamingDetails { ScheduledStartTime = published.AddDays(2), ActualStartTime = started };
+        youtubeClient.GetPlaylistItems(Arg.Is<PlaylistItemsQuery>(query => query.PlaylistId == "UULVchannel"), Arg.Any<CancellationToken>())
+            .Returns(new PlaylistItemsRoot { Items = [CreatePlaylistItem("past"), CreatePlaylistItem("upcoming"), CreatePlaylistItem("upload")] });
+        youtubeClient.GetVideosDetails(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new VideosRoot
+            {
+                Items =
+                [
+                    CreateVod("past", "none", published, pastStream),
+                    CreateVod("upcoming", "upcoming", published, new LiveStreamingDetails { ScheduledStartTime = started }),
+                    CreateVod("upload", "none", published, streamDetails: null),
+                ],
+            });
+
+        var streams = await sut.GetVods(new VodQuery { StreamDisplayName = "@channel", VodTypes = ["Streams"] });
+
+        Assert.Equal([started, started, published], streams.Vods.Select(vod => vod.RecordedAt));
+    }
+
     private void RespondWith(List<Video> liveVideos, List<string> playlistVideoIds)
     {
         youtubeClient.GetLivestreamPlaylistVideoIds(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -168,5 +221,23 @@ public sealed class YoutubeApiClientShould : IDisposable
         Id = id,
         Snippet = new VideoSnippet { LiveBroadcastContent = "live", ChannelTitle = "channel", Title = "stream" },
         LiveStreamingDetails = new LiveStreamingDetails { ActualStartTime = DateTimeOffset.UtcNow },
+    };
+
+    private static PlaylistItem CreatePlaylistItem(string videoId) => new() { ContentDetails = new PlaylistItemContentDetails { VideoId = videoId } };
+
+    private static Video CreateVod(string id, string broadcast, DateTimeOffset publishedAt, LiveStreamingDetails streamDetails) => new()
+    {
+        Id = id,
+        Snippet = new VideoSnippet
+        {
+            LiveBroadcastContent = broadcast,
+            PublishedAt = publishedAt,
+            Title = id,
+            Description = "",
+            Thumbnails = new Thumbnails { High = new ThumbnailResolution { Url = "https://example.com/thumbnail.jpg" } },
+        },
+        ContentDetails = new VideoContentDetails { Duration = "PT1H" },
+        Statistics = new Statistics(),
+        LiveStreamingDetails = streamDetails,
     };
 }

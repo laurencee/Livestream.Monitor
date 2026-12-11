@@ -32,6 +32,12 @@ namespace Livestream.Monitor.Model.ApiClients
 
         List<string> VodTypes { get; }
 
+        /// <summary> True when <see cref="GetVods"/> applies <see cref="VodQuery.CreatedWithinDays"/> to the VOD type </summary>
+        bool HasVodAgeFilter(string vodType);
+
+        /// <summary> True when <see cref="GetVods"/> applies <see cref="VodQuery.SortOrder"/> to the VOD type </summary>
+        bool HasVodSortOrder(string vodType);
+
         /// <summary> Execute authorization process for api </summary>
         /// <param name="screen">Shows any prompts or input needed during authorization</param>
         Task Authorize(IUserDialogs screen);
@@ -65,7 +71,7 @@ namespace Livestream.Monitor.Model.ApiClients
         /// </summary>
         Task<List<LivestreamQueryResult>> QueryChannelsQuickly(CancellationToken cancellationToken);
 
-        Task<IReadOnlyCollection<VodDetails>> GetVods(VodQuery vodQuery);
+        Task<VodsResponse> GetVods(VodQuery vodQuery);
 
         Task<TopStreamsResponse> GetTopStreams(TopStreamQuery topStreamQuery);
 
@@ -86,6 +92,14 @@ namespace Livestream.Monitor.Model.ApiClients
     {
         public List<LivestreamModel> LivestreamModels { get; set; } = [];
 
+        public bool HasNextPage { get; set; }
+    }
+
+    public class VodsResponse
+    {
+        public List<VodDetails> Vods { get; set; } = [];
+
+        /// <summary> True when the platform reported another page after this one </summary>
         public bool HasNextPage { get; set; }
     }
 }

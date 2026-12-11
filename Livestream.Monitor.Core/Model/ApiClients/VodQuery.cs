@@ -29,11 +29,21 @@ namespace Livestream.Monitor.Model.ApiClients
         /// </summary>
         public List<string> VodTypes { get; set; } = new();
 
+        /// <summary> Only VODs created within this many days; null includes any age. See <see cref="IApiClient.HasVodAgeFilter"/>. </summary>
+        public int? CreatedWithinDays { get; init; }
+
+        /// <summary> See <see cref="IApiClient.HasVodSortOrder"/>. </summary>
+        public VodSortOrder SortOrder { get; init; }
+
         public bool Equals(VodQuery other)
         {
             if (ReferenceEquals(null, other)) return false;
             if (ReferenceEquals(this, other)) return true;
-            return base.Equals(other) && streamDisplayName == other.streamDisplayName && VodTypes.SequenceEqual(other.VodTypes);
+            return base.Equals(other) &&
+                   streamDisplayName == other.streamDisplayName &&
+                   VodTypes.SequenceEqual(other.VodTypes) &&
+                   CreatedWithinDays == other.CreatedWithinDays &&
+                   SortOrder == other.SortOrder;
         }
 
         public override bool Equals(object obj)
@@ -57,8 +67,17 @@ namespace Livestream.Monitor.Model.ApiClients
                         hashCode = (hashCode * 397) ^ (vodType != null ? vodType.GetHashCode() : 0);
                     }
                 }
+                hashCode = (hashCode * 397) ^ CreatedWithinDays.GetHashCode();
+                hashCode = (hashCode * 397) ^ (int)SortOrder;
                 return hashCode;
             }
         }
+    }
+
+    public enum VodSortOrder
+    {
+        Newest,
+        /// <summary> Most viewed first </summary>
+        Popular,
     }
 }

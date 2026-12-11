@@ -84,14 +84,24 @@ public class TwitchSettings : ApiPlatformSettings
     [JsonIgnore]
     public bool IsAuthTokenSet => !string.IsNullOrWhiteSpace(AuthToken);
 
+    private const string StreamArgs = $"{UrlReplacementToken} best --twitch-api-header=Authorization=Bearer={{auth_token}}";
+
+    // A player cannot seek in a stream Streamlink pipes into it, and MPC-HC stops partway through a piped clip, so the player
+    // fetches a VOD's playlist or a clip's file itself.
+    private const string VodArgs = StreamArgs + " --player-passthrough=hls,http";
+
     public TwitchSettings()
     {
-        var args = $"{UrlReplacementToken} best --twitch-api-header=Authorization=Bearer={{auth_token}}";
-
-        StreamCommand = CreatePlayerCommand("streamlink", args);
-        VodCommand = CreatePlayerCommand("streamlink", args);
+        StreamCommand = CreatePlayerCommand("streamlink", StreamArgs);
+        VodCommand = CreatePlayerCommand("streamlink", VodArgs);
         ChatCommand = CreateChatCommand();
         AuthToken = "";
+    }
+
+    // Saved settings keep the commands they were saved with, so a VOD command left at the earlier default gets the current one.
+    internal void UpdateDefaultVodCommand()
+    {
+        if (VodCommand is { FilePath: "streamlink", Args: StreamArgs }) VodCommand.Args = VodArgs;
     }
 }
 

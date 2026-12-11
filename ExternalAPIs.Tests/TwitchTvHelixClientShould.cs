@@ -1,6 +1,7 @@
 ﻿using System;
 using ExternalAPIs.TwitchTv.Helix;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using ExternalAPIs.TwitchTv.Helix.Query;
 using Xunit;
@@ -78,7 +79,7 @@ namespace ExternalAPIs.Tests
         }
 
         [Fact]
-        public async Task GetChannelVideos()
+        public async Task GetChannelVideosAndClips()
         {
             var channelVideosQuery = new GetVideosQuery()
             {
@@ -87,6 +88,27 @@ namespace ExternalAPIs.Tests
             var channelVideos = await sut.GetVideos(channelVideosQuery);
             Assert.NotNull(channelVideos);
             Assert.NotEmpty(channelVideos.Videos);
+
+            // Helix sorts highlights by views, but not past broadcasts.
+            var popularQuery = new GetVideosQuery { UserId = UserIdThijs, Type = "highlight", Sort = "views", First = 5 };
+            var popularVideos = await sut.GetVideos(popularQuery);
+            var viewCounts = popularVideos.Videos.Select(video => video.ViewCount).ToList();
+            Assert.NotEmpty(viewCounts);
+            Assert.Equal(viewCounts.OrderDescending(), viewCounts);
+
+            // A past window keeps the result stable; clips stay until their broadcaster deletes them.
+            var windowStart = new DateTimeOffset(year: 2025, month: 1, day: 6, hour: 0, minute: 0, second: 0, offset: TimeSpan.Zero);
+            var windowEnd = windowStart.AddDays(3);
+            var clipsQuery = new GetClipsQuery { BroadcasterId = UserIdThijs, StartedAt = windowStart, EndedAt = windowEnd, First = 2 };
+            var clips = await sut.GetClips(clipsQuery);
+            Assert.Equal(2, clips.Clips.Count);
+            Assert.NotNull(clips.Pagination.Cursor);
+            Assert.All(clips.Clips, clip =>
+            {
+                Assert.StartsWith("https://", clip.Url);
+                Assert.True(clip.Duration > 0);
+                Assert.InRange(clip.CreatedAt, windowStart, windowEnd);
+            });
         }
         
         [Fact]

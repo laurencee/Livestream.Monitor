@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net.Http.Headers;
 using System.Threading;
@@ -186,8 +187,30 @@ namespace ExternalAPIs.TwitchTv.Helix
                 request += "&type=" + getVideosQuery.Type;
             }
 
+            if (!string.IsNullOrWhiteSpace(getVideosQuery.Sort))
+            {
+                request += "&sort=" + getVideosQuery.Sort;
+            }
+
             var channelVideosRoot = await ExecuteRequest<VideosRoot>(request, cancellationToken);
             return channelVideosRoot;
+        }
+
+        public async Task<ClipsRoot> GetClips(GetClipsQuery getClipsQuery, CancellationToken cancellationToken = default)
+        {
+            if (getClipsQuery == null) throw new ArgumentNullException(nameof(getClipsQuery));
+            if (string.IsNullOrWhiteSpace(getClipsQuery.BroadcasterId))
+                throw new ArgumentException("A broadcaster id must be specified", nameof(getClipsQuery));
+
+            var request = $"{RequestConstants.Clips}?broadcaster_id={getClipsQuery.BroadcasterId}&first={getClipsQuery.First}";
+            if (getClipsQuery.StartedAt is { } startedAt) request += "&started_at=" + FormatRfc3339(startedAt);
+            if (getClipsQuery.EndedAt is { } endedAt) request += "&ended_at=" + FormatRfc3339(endedAt);
+            if (!string.IsNullOrWhiteSpace(getClipsQuery.CursorPagination.After)) request += "&after=" + getClipsQuery.CursorPagination.After;
+
+            return await ExecuteRequest<ClipsRoot>(request, cancellationToken);
+
+            static string FormatRfc3339(DateTimeOffset time) =>
+                time.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         }
 
         public async Task<List<TwitchCategory>> SearchCategories(string searchCategory, CancellationToken cancellationToken = default)

@@ -89,6 +89,16 @@ public sealed class MonitorWindowFrameShould
             RunFramesUntilDrawn(window, dispatcher, "row.1");
             AssertHoverAllocatesNothing(window, dispatcher, first: "row.0", second: "row.1");
 
+            // The VOD browser draws every filter, and its tiles both footer layouts, as the platform offers them.
+            Element(window, "vod").Activate!();
+            RunFramesUntilDrawn(window, dispatcher, "vod.channel");
+            Element(window, "vod.channel").SetText!("channel");
+            RunFramesUntilDrawn(window, dispatcher, "tile.1");
+            AssertHoverAllocatesNothing(window, dispatcher, first: "tile.0", second: "tile.1");
+
+            Element(window, "back").Activate!();
+            RunFramesUntilDrawn(window, dispatcher, "row.1");
+
             // The general section starts expanded; collapsing it keeps every section header in view for the clicks.
             const string GeneralSectionId = "settings.section.0";
             Element(window, "settings").Activate!();
@@ -315,6 +325,8 @@ public sealed class MonitorWindowFrameShould
         }
 
         api.TopStreams = top;
+        for (var i = 0; i < StreamCount; i++) api.Vods.Add(Vod(api, thumbnailUrl, i));
+
         var factory = Substitute.For<IApiClientFactory>();
         factory.GetAll().Returns([api]);
 
@@ -342,20 +354,40 @@ public sealed class MonitorWindowFrameShould
             ThumbnailUrls = new ThumbnailUrls { Large = $"{thumbnailUrl}{id}.png", Small = $"{thumbnailUrl}{id}.small.png" },
         };
 
-    // A platform with top streams and no other content.
+    // Ages count whole days, so none changes while hovers are measured. Clips alternate with videos of a length that leaves no
+    // room for the views beside the age, and some have no views.
+    private static VodDetails Vod(IApiClient api, string thumbnailUrl, int index) => new()
+    {
+        Url = $"https://vods.example/{index}",
+        Title = $"VOD {index} 🎮 with a title long enough to wrap onto more lines than its tile shows at once",
+        Description = "Description of VOD " + index,
+        Length = index % 2 == 0 ? TimeSpan.FromMinutes(42) : TimeSpan.FromHours(12.5),
+        RecordedAt = DateTimeOffset.Now.AddDays(-index - 1),
+        ViewCount = index % 3 == 0 ? null : 12_345_678,
+        Creator = index % 2 == 0 ? "Clipper" : null,
+        PreviewImage = $"{thumbnailUrl}vod{index}.png",
+        ApiClient = api,
+    };
+
+    // A platform with top streams and VODs, offering every VOD filter, and no other content.
     private sealed class ApiClient : IApiClient
     {
         public List<LivestreamModel> TopStreams { get; set; } = [];
+        public List<VodDetails> Vods { get; } = [];
         public string ApiName => "twitchtv";
         public bool HasChatSupport => false;
-        public bool HasVodViewerSupport => false;
+        public bool HasVodViewerSupport => true;
         public bool HasTopStreamsSupport => true;
         public bool HasTopStreamGameFilterSupport => false;
         public bool HasFollowedChannelsQuerySupport => false;
         public bool IsAuthorized => true;
         public bool CanAuthorizeWithoutUserInput => true;
         public bool HasQuickQuerySupport => false;
-        public List<string> VodTypes { get; } = [];
+        public List<string> VodTypes { get; } = ["Clips"];
+
+        public bool HasVodAgeFilter(string vodType) => true;
+
+        public bool HasVodSortOrder(string vodType) => true;
 
         public Task Authorize(IUserDialogs screen) => Task.CompletedTask;
 
@@ -377,7 +409,7 @@ public sealed class MonitorWindowFrameShould
         public Task<List<LivestreamQueryResult>> QueryChannelsQuickly(CancellationToken cancellationToken) =>
             Task.FromResult(new List<LivestreamQueryResult>());
 
-        public Task<IReadOnlyCollection<VodDetails>> GetVods(VodQuery vodQuery) => Task.FromResult<IReadOnlyCollection<VodDetails>>([]);
+        public Task<VodsResponse> GetVods(VodQuery vodQuery) => Task.FromResult(new VodsResponse { Vods = Vods });
 
         public Task<TopStreamsResponse> GetTopStreams(TopStreamQuery topStreamQuery) =>
             Task.FromResult(new TopStreamsResponse { LivestreamModels = TopStreams });

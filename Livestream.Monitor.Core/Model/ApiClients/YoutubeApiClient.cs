@@ -27,6 +27,7 @@ namespace Livestream.Monitor.Model.ApiClients
         private readonly ICacheHandler cacheHandler = cacheHandler ?? throw new ArgumentNullException(nameof(cacheHandler));
         private readonly HashSet<ChannelIdentifier> monitoredChannels = new();
         private readonly Dictionary<VodQuery, string> vodsPageTokenMap = new();
+        private readonly Dictionary<string, string> handleChannelIds = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, KnownVideosLookup> knownVideosLookups = new();
 
         public string ApiName => API_NAME;
@@ -48,7 +49,21 @@ namespace Livestream.Monitor.Model.ApiClients
 
         public bool HasQuickQuerySupport => true;
 
-        public List<string> VodTypes { get; } = new();
+        // Undocumented channel playlists, named by replacing a channel ID's "UC" prefix: each type's newest first, and its most
+        // viewed first, which YouTube caps at 200. https://github.com/DialmasterOrg/Youtarr/blob/main/server/modules/youtubeApi/constants.js
+        private const string ChannelIdPrefix = "UC";
+        private static readonly (string VodType, string NewestPrefix, string PopularPrefix)[] VodPlaylists =
+        [
+            ("Videos", "UULF", "UULP"),
+            ("Shorts", "UUSH", "UUPS"),
+            ("Streams", "UULV", "UUPV"),
+        ];
+
+        public List<string> VodTypes { get; } = [.. VodPlaylists.Select(playlist => playlist.VodType)];
+
+        public bool HasVodAgeFilter(string vodType) => false;
+
+        public bool HasVodSortOrder(string vodType) => true;
 
         public Task Authorize(IUserDialogs screen) => Task.FromResult(true);
 
@@ -117,32 +132,34 @@ namespace Livestream.Monitor.Model.ApiClients
             return QueryChannels(monitoredChannels, complete: false, forgetOtherChannels: false, cancellationToken);
         }
 
-        public async Task<IReadOnlyCollection<VodDetails>> GetVods(VodQuery vodQuery)
+        public async Task<VodsResponse> GetVods(VodQuery vodQuery)
         {
-            ChannelsRoot channelsRoot;
-            var channelIdentifier = monitoredChannels.FirstOrDefault(x =>
-                x.ChannelId == vodQuery.StreamDisplayName || x.DisplayName.IsEqualTo(vodQuery.StreamDisplayName));
-            if (channelIdentifier != null)
-            {
-                channelsRoot = await youtubeClient.GetChannelDetailsFromIds([channelIdentifier.ChannelId]);
-            }
-            else
-            {
-                channelsRoot = await youtubeClient.GetChannelDetailsFromHandle(vodQuery.StreamDisplayName);
-            }
+            var channelId = await FindVodChannelId(vodQuery.StreamDisplayName);
+            if (channelId == null) return new VodsResponse();
 
-            if (channelsRoot?.Items?.Count == 0) return Array.Empty<VodDetails>();
+            var vodType = vodQuery.VodTypes.FirstOrDefault();
+            var playlists = VodPlaylists.FirstOrDefault(choice => choice.VodType.IsEqualTo(vodType));
+            if (playlists.VodType == null) playlists = VodPlaylists[0];
 
-            var channel = channelsRoot!.Items![0];
-            var uploadPlaylistId = channel.ContentDetails.RelatedPlaylists.Uploads;
+            var playlistPrefix = vodQuery.SortOrder == VodSortOrder.Popular ? playlists.PopularPrefix : playlists.NewestPrefix;
+            var playlistId = playlistPrefix + channelId[ChannelIdPrefix.Length..];
 
             vodsPageTokenMap.TryGetValue(vodQuery, out var pageToken);
-            var query = new PlaylistItemsQuery(uploadPlaylistId)
+            var query = new PlaylistItemsQuery(playlistId)
             {
                 PageToken = pageToken,
                 ItemsPerPage = vodQuery.Take,
             };
-            var playlistItemsRoot = await youtubeClient.GetPlaylistItems(query);
+            PlaylistItemsRoot playlistItemsRoot;
+            try
+            {
+                playlistItemsRoot = await youtubeClient.GetPlaylistItems(query);
+            }
+            catch (HttpRequestWithStatusException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            {
+                // YouTube has no such playlist for a channel with nothing of that type.
+                return new VodsResponse();
+            }
 
             var nextPageKeyLookup = new VodQuery()
             {
@@ -150,33 +167,58 @@ namespace Livestream.Monitor.Model.ApiClients
                 Skip = vodQuery.Skip + vodQuery.Take,
                 Take = vodQuery.Take,
                 VodTypes = vodQuery.VodTypes,
+                SortOrder = vodQuery.SortOrder,
             };
 
-            if (playlistItemsRoot.NextPageToken != null)
-                vodsPageTokenMap[nextPageKeyLookup] = playlistItemsRoot.NextPageToken;
+            var hasNextPage = playlistItemsRoot.NextPageToken != null;
+            if (hasNextPage) vodsPageTokenMap[nextPageKeyLookup] = playlistItemsRoot.NextPageToken;
 
             var videoIds = playlistItemsRoot.Items.Select(x => x.ContentDetails.VideoId).ToArray();
+            // Looking up no videos fails, e.g. for an empty page.
+            if (videoIds.Length == 0) return new VodsResponse { HasNextPage = hasNextPage };
+
             var videoDetails = await youtubeClient.GetVideosDetails(videoIds);
 
             var vods = videoDetails.Items.Select(x =>
             {
                 var singleLineTitle = x.Snippet.Title.Replace("\r\n", " ").Replace('\n', ' ').TrimEnd();
                 var duration = XmlConvert.ToTimeSpan(x.ContentDetails.Duration); // didn't wanna bother writing my own parser
+                var isUpcoming = x.Snippet.LiveBroadcastContent == "upcoming";
+                // A stream's publish time can be when it was scheduled, not when it started.
+                var streamDetails = x.LiveStreamingDetails;
+                var startedAt = streamDetails?.ActualStartTime ?? (isUpcoming ? streamDetails?.ScheduledStartTime : null);
 
                 return new VodDetails
                 {
                     Url = "https://www.youtube.com/watch?v=" + x.Id,
                     Length = duration,
-                    RecordedAt = x.Snippet.PublishedAt.GetValueOrDefault(),
+                    RecordedAt = startedAt ?? x.Snippet.PublishedAt.GetValueOrDefault(),
                     Description = VodDetails.NormalizeDescription(x.Snippet.Description),
                     Title = singleLineTitle,
                     PreviewImage = x.Snippet.Thumbnails.High.Url,
-                    IsUpcoming = x.Snippet.LiveBroadcastContent == "upcoming",
+                    IsUpcoming = isUpcoming,
+                    IsLive = x.Snippet.LiveBroadcastContent == "live",
+                    // An upcoming video has no views yet.
+                    ViewCount = isUpcoming ? null : x.Statistics.ViewCount,
                     ApiClient = this,
                 };
             }).ToList();
 
-            return vods;
+            return new VodsResponse { Vods = vods, HasNextPage = hasNextPage };
+        }
+
+        // A followed channel's ID is known; other handles are looked up once.
+        private async Task<string> FindVodChannelId(string channelName)
+        {
+            var followed = monitoredChannels.FirstOrDefault(x => x.ChannelId == channelName || x.DisplayName.IsEqualTo(channelName));
+            if (followed != null) return followed.ChannelId;
+            if (handleChannelIds.TryGetValue(channelName, out var channelId)) return channelId;
+
+            var channels = await youtubeClient.GetChannelDetailsFromHandle(channelName);
+            channelId = channels?.Items?.FirstOrDefault()?.Id;
+            if (channelId != null) handleChannelIds[channelName] = channelId;
+
+            return channelId;
         }
 
         public Task<IReadOnlyList<StreamLanguage>> GetStreamLanguages() => Task.FromResult<IReadOnlyList<StreamLanguage>>([]);

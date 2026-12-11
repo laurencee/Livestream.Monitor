@@ -11,6 +11,7 @@ namespace ExternalAPIs.TwitchTv.Helix
         public const string SearchCategories = TwitchTvApiRoot + "/search/categories";
         public const string Games = TwitchTvApiRoot + "/games";
         public const string Videos = TwitchTvApiRoot + "/videos";
+        public const string Clips = TwitchTvApiRoot + "/clips";
         public const string TopGames = TwitchTvApiRoot + "/games/top";
         public const string Users = TwitchTvApiRoot + "/users";
     }

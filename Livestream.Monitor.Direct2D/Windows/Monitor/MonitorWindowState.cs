@@ -516,7 +516,12 @@ internal sealed class MonitorWindowState
         }
     }
 
-    public async Task QueryVods(IApiClient api, string name, string type)
+    public async Task QueryVods(
+        IApiClient api,
+        string name,
+        string type,
+        int? createdWithinDays = null,
+        VodSortOrder sortOrder = VodSortOrder.Newest)
     {
         if (string.IsNullOrWhiteSpace(name) || !api.HasVodViewerSupport)
         {
@@ -550,13 +555,15 @@ internal sealed class MonitorWindowState
                 Skip = PageNumber * vodPageSize,
                 Take = vodPageSize,
                 VodTypes = [type],
+                CreatedWithinDays = createdWithinDays,
+                SortOrder = sortOrder,
             };
 
             var result = await api.GetVods(query);
             if (!IsCurrent()) return;
 
-            Vods.AddRange(result);
-            HasNextPage = Vods.Count == query.Take;
+            Vods.AddRange(result.Vods);
+            HasNextPage = result.HasNextPage;
             BrowsingResultIsEmpty = Vods.Count == 0;
         }
 

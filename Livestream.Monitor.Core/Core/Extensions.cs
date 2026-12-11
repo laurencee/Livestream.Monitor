@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Livestream.Monitor.Model.ApiClients;
 
@@ -23,6 +24,42 @@ namespace Livestream.Monitor.Core
         public static string ToTotalHoursText(this TimeSpan duration) => duration == TimeSpan.Zero
             ? "0"
             : $"{Math.Floor(duration.TotalHours):00}h {duration.Minutes:00}m {duration.Seconds:00}s";
+
+        /// <summary> Formats a duration as a clock reads, e.g. "40:00" or "7:42:10", as video sites show lengths. </summary>
+        public static string ToClockText(this TimeSpan duration) => duration.TotalHours >= 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{(int)duration.TotalHours}:{duration.Minutes:00}:{duration.Seconds:00}")
+            : string.Create(CultureInfo.InvariantCulture, $"{duration.Minutes}:{duration.Seconds:00}");
+
+        private static readonly (long Unit, string Suffix, int MaximumDecimals)[] CountUnits =
+        [
+            (1_000_000_000, "B", 2),
+            (1_000_000, "M", 2),
+            (1_000, "K", 1),
+        ];
+
+        /// <summary>
+        /// Shortens a count, e.g. "1.2K", "101K", "1.25M" or "12.3M". Each larger whole part shows one decimal fewer, so a VOD
+        /// tile's length and views line stays within the tile. It is truncated rather than rounded, so it never reads higher
+        /// than the count, and drops trailing zeros. The suffixes are capitals so "M" is not read as minutes beside a duration.
+        /// </summary>
+        public static string ToAbbreviatedCount(this long count)
+        {
+            foreach (var (unit, suffix, maximumDecimals) in CountUnits)
+            {
+                if (count < unit) continue;
+
+                var decimals = maximumDecimals;
+                for (var whole = count / unit; whole >= 10 && decimals > 0; whole /= 10) decimals--;
+
+                var scale = 1L;
+                for (var i = 0; i < decimals; i++) scale *= 10;
+
+                var truncated = count / (unit / scale);
+                return ((decimal)truncated / scale).ToString("0.##", CultureInfo.InvariantCulture) + suffix;
+            }
+
+            return count.ToString(CultureInfo.InvariantCulture);
+        }
 
         /// <summary> Rethrows any failed query exceptions or does nothing if no failed queries exist </summary>
         public static void EnsureAllQuerySuccess(

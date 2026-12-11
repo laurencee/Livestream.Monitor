@@ -163,12 +163,18 @@ internal sealed class Painter(GraphicsDevice graphics) : IDisposable
                 width,
                 height: 0).GetMetrics().Height;
 
-    public float MeasureFirstTwoLines(string text, float width, in TextStyle style)
+    /// <summary>Height of up to the maximum count of leading whole lines of wrapped text that fit within the limit, in logical units.</summary>
+    public float MeasureWholeLines(
+        string text,
+        float width,
+        in TextStyle style,
+        float limit,
+        int maxLineCount)
     {
         if (text.Length == 0) return 0;
 
         var format = Key(style, TextAlign.Leading, isWrapped: true);
-        return GetLayout(text, format, width, height: 0).GetFirstTwoLinesHeight();
+        return GetLayout(text, format, width, height: 0).GetWholeLinesHeight(limit, maxLineCount);
     }
 
     /// <summary>Draws the commands, in logical units scaled to device pixels, between BeginDraw and EndDraw.</summary>

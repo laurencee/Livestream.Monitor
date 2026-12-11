@@ -14,6 +14,8 @@ namespace Livestream.Monitor.Direct2D.Widgets;
 internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
 {
     private const float FontSize = 12;
+    // A combo box's text inset plus its drop-down arrow area.
+    private const float ComboChromeWidth = 23;
     private const float InputInset = 4;
 
     // Placeholder and typed text start this far inside an input box.
@@ -918,7 +920,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
 
         Fill(bounds, !enabled ? Palette.InputDisabled : open || over ? Palette.ComboHover : Palette.Input);
         Border(bounds, border);
-        var textBounds = bounds with { X = bounds.X + 6, Width = bounds.Width - 23 };
+        var textBounds = bounds with { X = bounds.X + 6, Width = bounds.Width - ComboChromeWidth };
         var arrowBounds = bounds with { X = bounds.Right - 20, Width = 17 };
         var color = enabled ? Palette.Text : Palette.InputDisabledText;
         Label(text, textBounds, color);
@@ -942,6 +944,17 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             activate: state.Open,
             collapse: state.Close);
         Add(id, bounds, state.ToggleList, enabled, step: state.Step);
+    }
+
+    /// <summary>The width of a combo box that shows its widest choice untrimmed.</summary>
+    public float ComboWidth(IReadOnlyList<string> choices)
+    {
+        var widest = 0f;
+        // Indexed, since a collection's enumerator is boxed.
+        // ReSharper disable once ForCanBeConvertedToForeach
+        for (var i = 0; i < choices.Count; i++) widest = Math.Max(widest, MeasureWidth(choices[i], FontSize));
+
+        return MathF.Ceiling(widest) + ComboChromeWidth;
     }
 
     // Opens a combo box's list as last drawn, or closes it when open.
@@ -968,12 +981,12 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     }
 
     /// <summary>Shows the text as a tooltip while the pointer rests on the bounds; empty text shows none.</summary>
-    public void ToolTip(string id, RectangleF bounds, string? text)
+    public void ToolTip(string id, RectangleF bounds, string? text, bool coversObstacle = false)
     {
         if (string.IsNullOrWhiteSpace(text) || !IsAvailable(bounds)) return;
 
         var area = clip.HasValue ? RectangleF.Intersect(bounds, clip.Value) : bounds;
-        if (area is { Width: > 0, Height: > 0 }) toolTips.Add(new ToolTipRegion(id, area, text));
+        if (area is { Width: > 0, Height: > 0 }) toolTips.Add(new ToolTipRegion(id, area, text, coversObstacle));
     }
 
     /// <summary>The topmost tooltip under the position, restricted to the menu while it is open.</summary>
@@ -2121,7 +2134,8 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         Action<int>? Step = null,
         bool FocusOnly = false);
 
-    internal readonly record struct ToolTipRegion(string Id, RectangleF Bounds, string Text);
+    /// <param name="CoversObstacle">Opens at the pointer even over the window's tooltip obstacle, such as a preview popup.</param>
+    internal readonly record struct ToolTipRegion(string Id, RectangleF Bounds, string Text, bool CoversObstacle = false);
 
     // An element's key and the parts it was made from: a content key or automation id as its source, or else its parent's
     // key and its role, and the occurrence of that base key in the frame.

@@ -84,14 +84,25 @@ public class Direct2DFrontendShould
         Assert.Equal(["Twitch", "YouTube"], vodProviders.Select(window.DisplayedText).Order());
         var youtube = Assert.Single(vodProviders, item => window.DisplayedText(item) == "YouTube");
         FrontendWindow.Choose(youtube, window.Element("provider"));
-        window.WaitUntilDisabled("vod.type");
+        string[] youtubeTypes = ["Videos", "Shorts", "Streams"];
+        window.OpenItems("vod.type", "vod.type", "YouTube VOD types", ready: labels => labels.SequenceEqual(youtubeTypes));
+        FrontendWindow.ExpandCollapse(window.Element("vod.type")).Collapse();
+        Assert.Equal("Newest", FrontendWindow.Value(window.Element("vod.sort")).CurrentValue);
 
         vodProviders = window.OpenItems("provider", "provider", "VOD providers");
         var twitch = Assert.Single(vodProviders, item => window.DisplayedText(item) == "Twitch");
         FrontendWindow.Choose(twitch, window.Element("provider"));
+        Assert.Null(window.Find("vod.age"));
         var vodTypes = window.OpenItems("vod.type", "vod.type", "Twitch VOD types");
-        Assert.Equal(["archive", "highlight", "upload"], vodTypes.Select(window.DisplayedText));
-        FrontendWindow.ExpandCollapse(window.Element("vod.type")).Collapse();
+        Assert.Equal(["VODs", "Clips", "Highlights", "Uploads"], vodTypes.Select(window.DisplayedText));
+
+        // Only clips offer the age filter, and they are always most viewed first.
+        FrontendWindow.Choose(vodTypes[1], window.Element("vod.type"));
+        Assert.Equal("7 days", FrontendWindow.Value(window.Element("vod.age")).CurrentValue);
+        Assert.Null(window.Find("vod.sort"));
+        vodTypes = window.OpenItems("vod.type", "vod.type", "Twitch VOD types");
+        FrontendWindow.Choose(vodTypes[0], window.Element("vod.type"));
+        window.WaitFor(() => window.Find("vod.age") == null ? window : null, FrontendWindow.StepTimeout, "No age filter for VODs");
 
         var knownChannels = "The followed channels in the VOD viewer";
         var known = window.OpenItems("vod.channels", "vod.known", knownChannels, ready: KnownChannelsShown);

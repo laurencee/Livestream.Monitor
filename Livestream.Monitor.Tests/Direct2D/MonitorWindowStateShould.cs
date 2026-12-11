@@ -126,15 +126,18 @@ public class MonitorWindowStateShould
 
         model.Page = MonitorPage.Vods;
         var vodApi = AuthorizedProvider(vods: true);
-        IReadOnlyCollection<VodDetails> firstChannel = [new() { Title = "Old VOD" }];
+        // The platform, not a full page, tells whether another page follows.
+        var firstChannel = new VodsResponse { Vods = [new() { Title = "Old VOD" }], HasNextPage = true };
         vodApi.GetVods(Arg.Any<VodQuery>())
-            .Returns(Task.FromResult(firstChannel), Task.FromException<IReadOnlyCollection<VodDetails>>(failure));
+            .Returns(Task.FromResult(firstChannel), Task.FromException<VodsResponse>(failure));
         await model.QueryVods(vodApi, "old", "archive");
         Assert.Single(model.Vods);
+        Assert.True(model.HasNextPage);
 
         await model.QueryVods(vodApi, "new", "archive");
 
         Assert.Empty(model.Vods);
+        Assert.False(model.HasNextPage);
         Assert.False(model.IsContentLoading);
         Assert.False(model.Busy);
         Assert.False(model.BrowsingResultIsEmpty);
@@ -153,7 +156,7 @@ public class MonitorWindowStateShould
         var page = browseVods ? MonitorPage.Vods : MonitorPage.TopStreams;
         model.Page = page;
         var api = AuthorizedProvider(topStreams: !browseVods, vods: browseVods);
-        var vods = new TaskCompletionSource<IReadOnlyCollection<VodDetails>>();
+        var vods = new TaskCompletionSource<VodsResponse>();
         var top = new TaskCompletionSource<TopStreamsResponse>();
         api.GetVods(Arg.Any<VodQuery>()).Returns(vods.Task);
         api.GetTopStreams(Arg.Any<ExternalAPIs.TopStreamQuery>()).Returns(top.Task);
@@ -189,7 +192,7 @@ public class MonitorWindowStateShould
         var provider = AuthorizedProvider(topStreams: !browseVods, vods: browseVods);
         var failure = new InvalidOperationException("Controlled browsing error");
         provider.GetTopStreams(Arg.Any<ExternalAPIs.TopStreamQuery>()).Returns(Task.FromException<TopStreamsResponse>(failure));
-        provider.GetVods(Arg.Any<VodQuery>()).Returns(Task.FromException<IReadOnlyCollection<VodDetails>>(failure));
+        provider.GetVods(Arg.Any<VodQuery>()).Returns(Task.FromException<VodsResponse>(failure));
 
         model.Page = browseVods ? MonitorPage.Vods : MonitorPage.TopStreams;
         var query = browseVods ? model.QueryVods(provider, "channel", "archive") : model.QueryTop(provider, []);
@@ -249,7 +252,7 @@ public class MonitorWindowStateShould
         provider.IsAuthorized.Returns(false);
         provider.Authorize(Arg.Any<IUserDialogs>()).Returns(authorization.Task);
         provider.GetTopStreams(Arg.Any<ExternalAPIs.TopStreamQuery>()).Returns(new TopStreamsResponse());
-        provider.GetVods(Arg.Any<VodQuery>()).Returns(Array.Empty<VodDetails>());
+        provider.GetVods(Arg.Any<VodQuery>()).Returns(new VodsResponse());
 
         model.Page = browseVods ? MonitorPage.Vods : MonitorPage.TopStreams;
         var query = browseVods ? model.QueryVods(provider, "channel", "archive") : model.QueryTop(provider, []);
@@ -268,12 +271,12 @@ public class MonitorWindowStateShould
         var model = Create();
         model.Page = MonitorPage.Vods;
         var api = AuthorizedProvider(vods: true);
-        var pending = new TaskCompletionSource<IReadOnlyCollection<VodDetails>>();
+        var pending = new TaskCompletionSource<VodsResponse>();
         api.GetVods(Arg.Any<VodQuery>()).Returns(pending.Task);
 
         var query = model.QueryVods(api, "old", "archive");
         model.InvalidateContentQuery();
-        pending.SetResult([new VodDetails { Title = "Old VOD" }]);
+        pending.SetResult(new VodsResponse { Vods = [new VodDetails { Title = "Old VOD" }] });
         await query;
 
         Assert.Empty(model.Vods);
@@ -446,6 +449,23 @@ public class MonitorWindowStateShould
 
         const int OverOneDaySeconds = 93784;
         Assert.Equal("26h 03m 04s", TimeSpan.FromSeconds(OverOneDaySeconds).ToTotalHoursText());
+        Assert.Equal("26:03:04", TimeSpan.FromSeconds(OverOneDaySeconds).ToClockText());
+        Assert.Equal("0:28", TimeSpan.FromSeconds(28).ToClockText());
+
+        // Ages use their largest whole unit; a clock slightly ahead reads as just now, and a year turns over on the anniversary.
+        var now = new DateTimeOffset(year: 2026, month: 12, day: 11, hour: 12, minute: 0, second: 0, offset: TimeSpan.Zero);
+        DateTimeOffset[] times =
+        [
+            now.AddSeconds(-30), now.AddMinutes(1), now.AddMinutes(-15), now.AddHours(-3), now.AddDays(-29).AddHours(-23),
+            now.AddDays(-30), now.AddYears(-1).AddHours(1), now.AddYears(-5).AddMonths(-2),
+        ];
+        string[] ages = ["Just now", "Just now", "15m ago", "3h ago", "29d ago", "1mo ago", "11mo ago", "5y ago"];
+        Assert.Equal(ages, times.Select(time => RelativeAge.Between(time, now).ToString()));
+
+        // Abbreviated counts are truncated, so none reads higher than the count, and trailing zeros are dropped.
+        long[] counts = [999, 1_000, 1_250, 9_999, 101_999, 999_999, 1_000_000, 1_050_000, 1_999_999, 12_345_678, 123_456_789, 12_345_678_901];
+        string[] expected = ["999", "1K", "1.2K", "9.9K", "101K", "999K", "1M", "1.05M", "1.99M", "12.3M", "123M", "12.3B"];
+        Assert.Equal(expected, counts.Select(count => count.ToAbbreviatedCount()));
     }
 
     // YouTube adds a broadcast as a new row in place of its channel's offline row.

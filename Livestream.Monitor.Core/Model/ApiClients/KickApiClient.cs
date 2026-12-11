@@ -57,6 +57,10 @@ public class KickApiClient : IApiClient
     public bool HasQuickQuerySupport => false;
     public List<string> VodTypes { get; } = [];
 
+    public bool HasVodAgeFilter(string vodType) => false;
+
+    public bool HasVodSortOrder(string vodType) => false;
+
     public async Task Authorize(IUserDialogs screen)
     {
         /*
@@ -209,7 +213,7 @@ so we might as well just do machine-to-machine auth
 
     public Task<List<LivestreamQueryResult>> QueryChannelsQuickly(CancellationToken cancellationToken) => QueryChannels(cancellationToken);
 
-    public Task<IReadOnlyCollection<VodDetails>> GetVods(VodQuery vodQuery) =>
+    public Task<VodsResponse> GetVods(VodQuery vodQuery) =>
         throw new NotImplementedException();
 
     public async Task<IReadOnlyList<StreamLanguage>> GetStreamLanguages()

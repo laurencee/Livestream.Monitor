@@ -17,13 +17,13 @@ You can install this on Win10/11 via cmd prompt or powershell `winget install St
 
 Choose the release that fits your setup.
 
-| Version | Release file | Download size | EXE size | Memory | Warm startup |
+| Version | Release file | Download size | EXE size | Memory (private working set) | Warm startup |
 |---|---|---|---|---|---|
-| Requires .NET 10 | `Livestream.Monitor.<version>.zip` | about 0.4 MB | 0.53 MB | ~115 MB | ~220 ms |
-| Standalone | `Livestream.Monitor.<version>.win-standalone-x64.zip` | about 5 MB | 10.1 MB | ~80 MB | ~165 ms |
+| Requires .NET 10 | `Livestream.Monitor.<version>.zip` | about 0.5 MB | 0.55 MB | ~60 MB | ~220 ms |
+| Standalone | `Livestream.Monitor.<version>.win-standalone-x64.zip` | about 5 MB | 10.2 MB | ~50 MB | ~165 ms |
 
 Startup is the time from process start to the first frame.\
-Memory is the process working set 15 seconds after launch, after the first refresh.\
+Private working set is the memory Task Manager's Memory column shows, after the first refresh and after browsing followed streams, top streams, a channel's VODs and settings.\
 Figures are approximate for warm launches on one Windows PC monitoring about 380 channels.
 
 The standalone version uses Native AOT and runs without an installed .NET runtime.
@@ -46,9 +46,10 @@ The application folder must be writable, and versions before 3.3.0 need one manu
 * Add your favourite livestreams to be monitored from **Twitch**, **YouTube** or **Kick** by their channel names (end part of the url)
   * Import your existing Twitch follow list via the Import button to get up and running quickly.
 * View **Top Streams** for Twitch and Kick. Filter streams by language and category on either platform.
-* **VOD browser** to see previously recorded broadcasts/uploads for supported platforms.
+* **VOD browser** to see previously recorded broadcasts/uploads for supported platforms, plus the most-viewed Twitch clips from a chosen period.
   * You don't have to be monitoring channels to view their VODs.
   * Click a VOD tile to launch it in your configured player. Right click to copy its URL or open it in your browser.
+  * If you changed the Twitch VOD command, add `--player-passthrough=hls,http` to its arguments so you can seek in VODs and clips play to the end.
 * Filter your channel list to find and manage streams quickly
 * Notifications for streams coming online
 * Notifications for popular streams (so you never miss a special event)

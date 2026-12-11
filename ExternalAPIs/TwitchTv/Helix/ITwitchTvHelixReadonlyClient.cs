@@ -20,6 +20,9 @@ namespace ExternalAPIs.TwitchTv.Helix
 
         Task<VideosRoot> GetVideos(GetVideosQuery getVideosQuery, CancellationToken cancellationToken = default);
 
+        /// <summary> Gets a broadcaster's clips, most viewed first </summary>
+        Task<ClipsRoot> GetClips(GetClipsQuery getClipsQuery, CancellationToken cancellationToken = default);
+
         Task<List<Game>> GetGames(GetGamesQuery getGamesQuery, CancellationToken cancellationToken = default);
 
         Task<List<TwitchCategory>> SearchCategories(string searchCategory, CancellationToken cancellationToken = default);

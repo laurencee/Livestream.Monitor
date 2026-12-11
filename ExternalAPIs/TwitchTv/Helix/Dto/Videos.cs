@@ -18,6 +18,9 @@ namespace ExternalAPIs.TwitchTv.Helix.Dto
         [JsonPropertyName("id")]
         public string Id { get; set; }
 
+        [JsonPropertyName("stream_id")]
+        public string StreamId { get; set; }
+
         [JsonPropertyName("user_id")]
         public string UserId { get; set; }
 

@@ -12,6 +12,9 @@ namespace ExternalAPIs.TwitchTv.Helix.Query
 
         public string Type { get; set; }
 
+        /// <summary> time (newest first, Twitch's default), trending or views </summary>
+        public string Sort { get; set; }
+
         public int First { get; set; } = 15;
 
         public CursorPagination CursorPagination { get; set; } = new();

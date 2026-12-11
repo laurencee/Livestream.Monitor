@@ -7,6 +7,7 @@ using YouTube = ExternalAPIs.Youtube.Dto;
 namespace ExternalAPIs;
 
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
+[JsonSerializable(typeof(Helix.ClipsRoot))]
 [JsonSerializable(typeof(Helix.FollowedChannelsRoot))]
 [JsonSerializable(typeof(Helix.GamesRoot))]
 [JsonSerializable(typeof(Helix.StreamsRoot))]

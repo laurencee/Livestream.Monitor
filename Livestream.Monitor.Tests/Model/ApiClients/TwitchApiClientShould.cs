@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ExternalAPIs;
@@ -146,7 +147,7 @@ public sealed class TwitchApiClientShould
     }
 
     [Fact]
-    public async Task UseTheNewestVodCursorWhenTheSamePageLoadsOutOfOrder()
+    public async Task UseTheNewestVodCursorKeepTheClipWindowAcrossPagesAndLendTheLiveThumbnailOnlyToTheRunningVod()
     {
         const string Channel = "channel";
         const string CurrentCursor = "current";
@@ -166,7 +167,53 @@ public sealed class TwitchApiClientShould
         await client.Received(1).GetVideos(
             Arg.Is<GetVideosQuery>(query => query.CursorPagination.After == CurrentCursor),
             Arg.Any<CancellationToken>());
+
+        // A clip page requests the first page's creation window, which shifts with the clock.
+        var clip = new Clip { Url = "https://clips.twitch.tv/slug", Title = "a\nclip", Duration = 12.5 };
+        var clipQueries = new List<GetClipsQuery>();
+        client.GetClips(Arg.Do<GetClipsQuery>(clipQueries.Add), Arg.Any<CancellationToken>())
+            .Returns(new ClipsRoot { Clips = [clip], Pagination = new() { Cursor = CurrentCursor } });
+
+        const int Days = 7;
+        var firstClipPage = new VodQuery { StreamDisplayName = Channel, Take = 1, VodTypes = ["Clips"], CreatedWithinDays = Days };
+        var firstClips = await sut.GetVods(firstClipPage);
+        await Task.Delay(TimeSpan.FromMilliseconds(1));
+        await sut.GetVods(new VodQuery { StreamDisplayName = Channel, Skip = 1, Take = 1, VodTypes = ["Clips"], CreatedWithinDays = Days });
+
+        var firstClip = Assert.Single(firstClips.Vods);
+        Assert.True(firstClips.HasNextPage);
+        Assert.Equal(clip.Url, firstClip.Url);
+        Assert.Equal("a clip", firstClip.Title);
+        Assert.Equal(TimeSpan.FromSeconds(clip.Duration), firstClip.Length);
+        Assert.Equal(2, clipQueries.Count);
+        Assert.Equal(CurrentCursor, clipQueries[1].CursorPagination.After);
+        Assert.NotNull(clipQueries[0].StartedAt);
+        Assert.Equal(clipQueries[0].StartedAt, clipQueries[1].StartedAt);
+        Assert.Equal(clipQueries[0].StartedAt?.AddDays(Days), clipQueries[1].EndedAt);
+
+        // After a restart, the previous stream's VOD can still be processing; only the running stream's VOD is live and borrows the live thumbnail.
+        const string Processing = "https://example.test/404_processing_%{width}x%{height}.png";
+        var videos = new VideosRoot { Videos = [CreateVideo("running", Processing), CreateVideo("previous", Processing)], Pagination = new() };
+        var running = new Stream { Id = "running", ThumbnailTemplateUrl = "https://example.test/live-{width}x{height}.jpg" };
+        client.GetVideos(Arg.Any<GetVideosQuery>(), Arg.Any<CancellationToken>()).Returns(videos);
+        client.GetStreams(Arg.Any<GetStreamsQuery>(), Arg.Any<CancellationToken>()).Returns(new StreamsRoot { Streams = [running] });
+
+        var vods = (await sut.GetVods(new VodQuery { StreamDisplayName = Channel, Take = 2 })).Vods;
+
+        Assert.Equal([true, false], vods.Select(vod => vod.IsLive));
+        string[] thumbnails = ["https://example.test/live-640x360.jpg", "https://example.test/404_processing_640x360.png"];
+        Assert.Equal(thumbnails, vods.Select(vod => vod.PreviewImage));
     }
+
+    private static Video CreateVideo(string streamId, string thumbnailTemplateUrl) => new()
+    {
+        StreamId = streamId,
+        Url = "https://www.twitch.tv/videos/" + streamId,
+        Title = streamId,
+        Description = "",
+        Duration = "1h0m0s",
+        ThumbnailTemplateUrl = thumbnailTemplateUrl,
+    };
 
     private static StreamsRoot CreateLiveResponse() => new()
     {

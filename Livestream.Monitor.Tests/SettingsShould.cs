@@ -47,6 +47,12 @@ public class SettingsShould
                 Assert.Equal(defaultCommand.CaptureErrorOutput, command.CaptureErrorOutput);
             }
         }
+
+        // A Twitch VOD command saved at the earlier default, without player passthrough, gets the current default.
+        const string EarlierVodArgs = "{url} best --twitch-api-header=Authorization=Bearer={auth_token}";
+        var earlier = SettingsJson.Read($$$$"""{"Twitch":{"VodCommand":{"FilePath":"streamlink","Args":"{{{{EarlierVodArgs}}}}"}}}""");
+        Assert.NotEqual(EarlierVodArgs, earlier.Twitch.VodCommand.Args);
+        Assert.Equal(defaults.Twitch.VodCommand.Args, earlier.Twitch.VodCommand.Args);
     }
 
     [Fact]

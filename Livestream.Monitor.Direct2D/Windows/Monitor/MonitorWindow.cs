@@ -34,6 +34,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
 
     // The arrow area at the end of an editable combo box's input.
     private const float DropDownArrowWidth = 20;
+    private const float RefreshGlyphSize = 15;
     private const int HeaderHeight = 27;
     private const int RowHeight = 25;
     private const int DefaultVisibleRows = 15;
@@ -78,6 +79,13 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
     // YouTube's uploads endpoint accepts at most 50 results per request.
     private static readonly int[] PageSizes = [15, 30, 50];
     private static readonly string[] PageSizeLabels = Array.ConvertAll(PageSizes, static size => size.ToString(CultureInfo.InvariantCulture));
+
+    // The VOD age filter's choices, matching Twitch's own clip periods; null includes any age.
+    private static readonly int?[] VodAgeDays = [1, 7, 30, null];
+    private static readonly string[] VodAgeLabels = ["24 hours", "7 days", "30 days", "All time"];
+    private const int DefaultVodAgeIndex = 1;
+    private static readonly VodSortOrder[] VodSortOrders = [VodSortOrder.Newest, VodSortOrder.Popular];
+    private static readonly string[] VodSortLabels = ["Newest", "Popular"];
     private static readonly string[] SortProperties =
     [
         nameof(LivestreamModel.Live), nameof(LivestreamModel.DisplayName), nameof(LivestreamModel.Description),
@@ -92,8 +100,8 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
 #endif
     private static readonly string CaptionTitle = "LIVESTREAM MONITOR V" + AppVersion?.ToString(3) + BuildSuffix;
 
-    // Use a consistent language for abbreviated month names on VOD tiles.
-    private static readonly CultureInfo RecordedDateCulture = CultureInfo.GetCultureInfo("en-US");
+    // Use a consistent language for dates on VOD tiles.
+    private static readonly CultureInfo VodTileCulture = CultureInfo.GetCultureInfo("en-US");
     private readonly NativeDialogs dialogs;
     private readonly MonitorWindowState state;
     private readonly ProviderChoices providers;
@@ -118,6 +126,8 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
     private readonly IndexedValues<string> rowIds = new(static i => $"row.{i}");
     private readonly IndexedValues<string> tileIds = new(static i => $"tile.{i}");
     private readonly IndexedValues<string> tileDescriptionIds = new(static i => $"tile.{i}.description");
+    private readonly IndexedValues<string> tileDateIds = new(static i => $"tile.{i}.date");
+    private readonly IndexedValues<string> tileViewsIds = new(static i => $"tile.{i}.views");
     private readonly IndexedValues<string> tileGameIds = new(static i => $"tile.{i}.game");
     private readonly IndexedValues<string> tileFlagIds = new(static i => $"tile.{i}.flag");
     private readonly IndexedValues<string> tileTitleIds = new(static i => $"tile.{i}.title");
@@ -143,6 +153,12 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
     private int scrollOffset;
 
     private int vodTypeIndex;
+    private int vodAgeIndex = DefaultVodAgeIndex;
+    private int vodSortIndex;
+    private long vodAgesDue;
+    private string? emptyVodsMessage;
+    private string? emptyVodsType;
+    private int emptyVodsAgeIndex;
     private StreamNotificationTarget? requestedNotification;
     private StreamNotificationTarget? requestedForegroundStream;
     private PageRequest? requestedPage;
@@ -262,6 +278,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         if (settingsPane?.ScrollBar.Repeat(now) == true) NeedsPaint = true;
         if (actionFeedback.Tick(now)) NeedsPaint = true;
         UpdatePreview(now);
+        UpdateVodAges(now);
 
         if (gameSuggestionsDue != 0 && now >= gameSuggestionsDue) _ = FindGames(automatic: true);
 
@@ -587,7 +604,6 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         {
             DrawTopStreamFilters();
 
-            const float RefreshGlyphSize = 15;
             var refreshBounds = new RectangleF(x: LanguageBounds.Right + ControlPadding, y: y, width: RefreshButtonWidth, height: Height);
             Ui.Button(
                 id: "refresh",
@@ -614,7 +630,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "Channel name/ID",
             channelBounds,
             VodChannelChanged,
-            VodChannelEntered,
+            RefreshVods,
             trailing: DropDownArrowWidth
         );
         var channelsBounds = channelBounds with { X = channelBounds.Right - DropDownArrowWidth, Width = DropDownArrowWidth };
@@ -631,18 +647,68 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             name: "Known channels",
             toolTip: hasKnownChannels ? null : "No followed channels for this platform"
         );
+        var filtersRight = channelBounds.Right;
         var types = provider.VodTypes;
-        var type = types.Count == 0 ? "" : types[Math.Clamp(vodTypeIndex, 0, types.Count - 1)];
-        var typeBounds = new RectangleF(x: 319, y: y, width: 100, height: Height);
-        Ui.Combo(
-            "vod.type",
-            "VOD type",
-            type,
-            types,
-            vodTypeIndex,
-            typeBounds,
-            VodTypeChanged,
-            !state.Busy && types.Count != 0
+        if (types.Count != 0)
+        {
+            var type = types[Math.Clamp(vodTypeIndex, 0, types.Count - 1)];
+            var typeBounds = new RectangleF(x: filtersRight + ControlPadding, y: y, width: Ui.ComboWidth(types), height: Height);
+            Ui.Combo(
+                "vod.type",
+                "VOD type",
+                type,
+                types,
+                vodTypeIndex,
+                typeBounds,
+                VodTypeChanged,
+                !state.Busy
+            );
+            filtersRight = typeBounds.Right;
+
+            if (provider.HasVodAgeFilter(type))
+            {
+                var ageBounds = new RectangleF(x: filtersRight + ControlPadding, y: y, width: Ui.ComboWidth(VodAgeLabels), height: Height);
+                Ui.Combo(
+                    "vod.age",
+                    "Created within",
+                    VodAgeLabels[vodAgeIndex],
+                    VodAgeLabels,
+                    vodAgeIndex,
+                    ageBounds,
+                    VodAgeChanged,
+                    !state.Busy
+                );
+                filtersRight = ageBounds.Right;
+            }
+
+            if (provider.HasVodSortOrder(type))
+            {
+                var sortBounds = new RectangleF(x: filtersRight + ControlPadding, y: y, width: Ui.ComboWidth(VodSortLabels), height: Height);
+                Ui.Combo(
+                    "vod.sort",
+                    "Sort by",
+                    VodSortLabels[vodSortIndex],
+                    VodSortLabels,
+                    vodSortIndex,
+                    sortBounds,
+                    VodSortChanged,
+                    !state.Busy
+                );
+                filtersRight = sortBounds.Right;
+            }
+        }
+
+        var vodRefreshBounds = new RectangleF(x: filtersRight + ControlPadding, y: y, width: RefreshButtonWidth, height: Height);
+        Ui.Button(
+            id: "refresh",
+            text: "↻",
+            vodRefreshBounds,
+            action: RefreshVods,
+            enabled: !state.Busy && !string.IsNullOrWhiteSpace(Ui.Value("vod.channel")),
+            size: RefreshGlyphSize,
+            toolTip: "Refresh VODs",
+            name: "Refresh",
+            flat: true
         );
     }
 
@@ -681,18 +747,51 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         vodQueryDue = Environment.TickCount64 + VodQueryDelayMilliseconds;
     };
 
-    private Action VodChannelEntered => field ??= () =>
+    // Queries the first page now, replacing a query still waiting for the channel name to stop changing.
+    private Action RefreshVods => field ??= () =>
     {
         vodQueryDue = 0;
+        scrollOffset = 0;
         QueueQuery();
     };
 
     private Action<int> VodTypeChanged => field ??= index =>
     {
         vodTypeIndex = index;
-        state.PageNumber = 0;
-        _ = Query();
+        RefreshVods();
     };
+
+    private Action<int> VodAgeChanged => field ??= index =>
+    {
+        vodAgeIndex = index;
+        RefreshVods();
+    };
+
+    private Action<int> VodSortChanged => field ??= index =>
+    {
+        vodSortIndex = index;
+        RefreshVods();
+    };
+
+    // Names what the chosen VOD type and period found nothing of, e.g. "No clips in the past 7 days"; the text is kept
+    // until the choice changes, so drawing allocates nothing.
+    private string EmptyVodsMessage()
+    {
+        var provider = SelectedProvider;
+        var types = provider.VodTypes;
+        var type = types.Count == 0 ? "" : types[Math.Clamp(vodTypeIndex, 0, types.Count - 1)];
+        var ageIndex = provider.HasVodAgeFilter(type) && VodAgeDays[vodAgeIndex] != null ? vodAgeIndex : -1;
+        if (emptyVodsMessage != null && ReferenceEquals(type, emptyVodsType) && ageIndex == emptyVodsAgeIndex) return emptyVodsMessage;
+
+        emptyVodsType = type;
+        emptyVodsAgeIndex = ageIndex;
+        // Lower-case a word, but not an abbreviation such as VODs.
+        var typeName = type.Length == 0 ? "videos"
+            : type.Length > 1 && char.IsUpper(type[1]) ? type
+            : char.ToLowerInvariant(type[0]) + type[1..];
+        emptyVodsMessage = ageIndex < 0 ? $"No {typeName} found" : $"No {typeName} in the past {VodAgeLabels[ageIndex]}";
+        return emptyVodsMessage;
+    }
 
     private bool HasFollowedChannels(IApiClient provider)
     {
@@ -951,7 +1050,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             else
             {
                 scrollOffset = 0;
-                var message = state.Page == MonitorPage.Vods ? "No videos found" : "No streams found";
+                var message = state.Page == MonitorPage.Vods ? EmptyVodsMessage() : "No streams found";
                 Ui.Text(message, contentBounds, alignment: TextAlign.Center);
             }
 
@@ -1003,9 +1102,17 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
 
             Ui.BeginGroup(tileIds[i], AutomationRole.ListItem, tileName, bounds, tileStates, text.ToggleFollow, text.Key, item);
             var hovered = Ui.IsPointerOver(bounds);
-            var background = hovered ? palette.Highlight : following ? palette.Selection : palette.Tile;
+            // VOD tiles are neutral cards, so the accent marks only hover and selection.
+            var background = hovered ? palette.Highlight : following ? palette.Selection : stream == null ? palette.Control : palette.Tile;
             var color = hovered || following ? palette.AccentText : palette.Text;
             Ui.Fill(bounds, background);
+
+            if (stream == null && !hovered)
+            {
+                // A faint edge keeps the card apart from a page of the same lightness.
+                const float EdgeOpacity = 0.12f;
+                Ui.Border(bounds, Theme.Blend(background, color, EdgeOpacity));
+            }
 
             if (i == state.SelectedIndex)
             {
@@ -1063,29 +1170,86 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             }
             else
             {
-                var vod = state.Vods[i];
-                var title = vod.Title ?? "";
-                const float ContentPadding = 5;
+                // People choose by the title, so it takes up to a few whole lines above the footer and the description moves
+                // to its tooltip. The footer holds the length, the views behind an eye icon and the age; when they do not fit
+                // on one line, the length and views move to a line above the age. Secondary text is dimmed on the card; on the
+                // hover highlight all text keeps its contrasting colour.
+                const float ContentPadding = 7;
+                const float TitleTop = 5;
+                const float TitleFontSize = 12;
+                const int TitleMaxLineCount = 4;
+                const float TitleGap = 3;
+                const float MetadataFontSize = 11;
+                const float MetadataLineHeight = 16;
+                const float MetadataGap = 8;
+                const float BottomPadding = 5;
+                const float MutedTextOpacity = 0.7f;
                 var contentLeft = x + ContentPadding;
                 var contentWidth = layout.TileWidth - ContentPadding * 2;
-                var titleBounds = new RectangleF(x: contentLeft, y: y + 3, width: contentWidth, height: 34);
-                Ui.Text(title, titleBounds, color, weight: FontWeight.SemiBold, wrap: true);
-                Ui.ToolTip(id: tileTitleIds[i], titleBounds, title);
+                var muted = hovered ? color : Theme.Blend(background, color, MutedTextOpacity);
+                var footerBounds = new RectangleF(
+                    x: contentLeft,
+                    y: bounds.Bottom - BottomPadding - MetadataLineHeight,
+                    width: contentWidth,
+                    height: MetadataLineHeight);
 
-                var description = vod.Description ?? "";
-                const float DescriptionTop = 38;
-                const float DescriptionFontSize = 11;
-                const float LengthTop = 84;
-                const float AvailableHeight = LengthTop - DescriptionTop;
-                var descriptionHeight = Math.Min(MeasureFirstTwoLines(description, contentWidth, DescriptionFontSize), AvailableHeight);
-                var descriptionBounds = new RectangleF(x: contentLeft, y: y + DescriptionTop, width: contentWidth, height: descriptionHeight);
-                Ui.Text(description, descriptionBounds, color, size: DescriptionFontSize, wrap: true);
-                Ui.ToolTip(id: tileDescriptionIds[i], descriptionBounds, description);
+                // The eye icon takes a square the size of the text, then a narrow gap before the count.
+                const float ViewsIconGap = 2;
+                var hasViews = text.ViewCount.Length != 0;
+                var lengthWidth = MeasureWidth(text.Length, MetadataFontSize, FontWeight.SemiBold);
+                var ageWidth = MeasureWidth(text.Age, MetadataFontSize);
+                var countWidth = hasViews ? MeasureWidth(text.ViewCount, MetadataFontSize) : 0;
+                var viewsWidth = hasViews ? MetadataGap + MetadataFontSize + ViewsIconGap + countWidth : 0;
+                var isOneLine = lengthWidth + viewsWidth + MetadataGap + ageWidth <= contentWidth;
+                var lengthBounds = isOneLine ? footerBounds : footerBounds with { Y = footerBounds.Y - MetadataLineHeight };
+                var creatorHeight = text.Creator.Length == 0 ? 0 : MetadataLineHeight;
 
-                var lengthBounds = new RectangleF(x: contentLeft, y: y + LengthTop, width: contentWidth, height: 16);
-                Ui.Text(text.Length, lengthBounds, color, size: 11);
-                var recordedBounds = new RectangleF(x: contentLeft, y: y + 101, width: contentWidth, height: 16);
-                Ui.Text(text.RecordedAt, recordedBounds, color, size: 11);
+                var title = state.Vods[i].Title ?? "";
+                var titleLimit = lengthBounds.Y - TitleGap - creatorHeight - (y + TitleTop);
+                var titleHeight = MeasureWholeLines(
+                    title,
+                    contentWidth,
+                    TitleFontSize,
+                    FontWeight.SemiBold,
+                    titleLimit,
+                    TitleMaxLineCount
+                );
+                var titleBounds = new RectangleF(x: contentLeft, y: y + TitleTop, width: contentWidth, height: titleHeight);
+                Ui.Text(title, titleBounds, color, size: TitleFontSize, weight: FontWeight.SemiBold, wrap: true);
+                // A long description would otherwise open far from the pointer, beside the preview.
+                Ui.ToolTip(id: tileTitleIds[i], titleBounds, text.ToolTip, coversObstacle: true);
+
+                if (creatorHeight != 0)
+                {
+                    var creatorBounds = new RectangleF(x: contentLeft, y: titleBounds.Bottom, width: contentWidth, height: creatorHeight);
+                    Ui.Text(text.Creator, creatorBounds, muted, size: MetadataFontSize);
+                }
+
+                Ui.Text(text.Length, lengthBounds, color, size: MetadataFontSize, weight: FontWeight.SemiBold);
+                if (hasViews && isOneLine)
+                {
+                    const string ViewsGlyph = "\uE890";
+                    var iconBounds = footerBounds with { X = contentLeft + lengthWidth + MetadataGap, Width = MetadataFontSize };
+                    Ui.Icon(ViewsGlyph, iconBounds, muted, size: MetadataFontSize, systemSymbol: true);
+                    var countLeft = iconBounds.Right + ViewsIconGap;
+                    var countBounds = footerBounds with { X = countLeft, Width = footerBounds.Right - countLeft };
+                    Ui.Text(text.ViewCount, countBounds, muted, size: MetadataFontSize);
+                    // The tooltip with the exact count opens only over the icon and the count, not over the rest of the line.
+                    var viewsBounds = footerBounds with { X = iconBounds.X, Width = countLeft + countWidth - iconBounds.X };
+                    Ui.ToolTip(id: tileViewsIds[i], viewsBounds, text.ExactViews);
+                }
+                else if (hasViews)
+                {
+                    Ui.Text(text.Views, lengthBounds, muted, size: MetadataFontSize, alignment: TextAlign.Trailing);
+                    var viewsTextWidth = MeasureWidth(text.Views, MetadataFontSize);
+                    var viewsBounds = lengthBounds with { X = lengthBounds.Right - viewsTextWidth, Width = viewsTextWidth };
+                    Ui.ToolTip(id: tileViewsIds[i], viewsBounds, text.ExactViews);
+                }
+
+                Ui.Text(text.Age, footerBounds, muted, size: MetadataFontSize, alignment: TextAlign.Trailing);
+                // The exact date shows only over the age, not the length and views it may share a line with.
+                var ageBounds = footerBounds with { X = footerBounds.Right - ageWidth, Width = ageWidth };
+                Ui.ToolTip(id: tileDateIds[i], ageBounds, text.RecordedAt);
             }
 
             Ui.EndGroup();
@@ -1113,7 +1277,13 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             var vod = state.Vods[index];
             if (vodTexts.TryGetValue(vod, out var vodText)) return vodText;
 
-            vodText = ItemText.ForVod($"tile:{vod.Url}", ItemAction(vod), vod);
+            vodText = ItemText.ForVod(
+                $"tile:{vod.Url}",
+                ItemAction(vod),
+                vod,
+                DateTimeOffset.UtcNow
+            );
+
             vodTexts.Add(vod, vodText);
             return vodText;
         }
@@ -1495,7 +1665,10 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
 
         var provider = SelectedProvider;
         var vodType = provider.VodTypes.ElementAtOrDefault(vodTypeIndex) ?? "";
-        return state.QueryVods(provider, Ui.Value("vod.channel"), vodType);
+        var createdWithinDays = provider.HasVodAgeFilter(vodType) ? VodAgeDays[vodAgeIndex] : null;
+        var sortOrder = provider.HasVodSortOrder(vodType) ? VodSortOrders[vodSortIndex] : VodSortOrder.Newest;
+        var channel = Ui.Value("vod.channel");
+        return state.QueryVods(provider, channel, vodType, createdWithinDays, sortOrder);
     }
 
     private async Task AddChannel()
@@ -1630,6 +1803,19 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         previewDue = Environment.TickCount64 + PreviewDelayMilliseconds;
         preview?.Hide();
         NeedsPaint = true;
+    }
+
+    // Ages count whole minutes at the finest, so checking a few times a minute keeps them at most this interval late.
+    private void UpdateVodAges(long now)
+    {
+        const long VodAgeCheckMilliseconds = 15_000;
+        if (state.Page != MonitorPage.Vods || now < vodAgesDue) return;
+
+        vodAgesDue = now + VodAgeCheckMilliseconds;
+        var utcNow = DateTimeOffset.UtcNow;
+        foreach (var vod in state.Vods)
+            if (vodTexts.TryGetValue(vod, out var text) && text.UpdateAge(utcNow))
+                NeedsPaint = true;
     }
 
     private void UpdatePreview(long now)
@@ -2640,21 +2826,85 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         /// <summary>The broadcast language, as a Top Streams tile's flag tooltip shows it.</summary>
         public string LanguageLabel { get; private set; } = "";
 
-        /// <summary>A VOD's length and recording date.</summary>
+        /// <summary>A VOD tile's title tooltip: the title, then the description when there is one.</summary>
+        public string ToolTip { get; private init; } = "";
+
+        /// <summary>A VOD's length, views ("1.2K views"), view count ("1.2K"), exact views ("1,234 views"; all three "" without a count) and clip creator ("" for others).</summary>
         public string Length { get; private init; } = "";
 
+        public string Views { get; private init; } = "";
+
+        public string ViewCount { get; private init; } = "";
+
+        public string ExactViews { get; private init; } = "";
+
+        public string Creator { get; private init; } = "";
+
+        /// <summary>
+        /// How long ago a VOD was recorded, e.g. "3d ago", kept current by <see cref="UpdateAge"/>; an upcoming video shows
+        /// the date it is scheduled to start instead, and a VOD without a date shows nothing.
+        /// </summary>
+        public string Age { get; private set; } = "";
+
+        /// <summary>The exact local recording date and time, as the age's tooltip shows it.</summary>
         public string RecordedAt { get; private init; } = "";
 
-        public static ItemText ForVod(string key, Action<ItemRequest> act, VodDetails vod)
+        private DateTimeOffset recordedTime;
+        private bool showsAge;
+        private RelativeAge relativeAge;
+
+        public static ItemText ForVod(
+            string key,
+            Action<ItemRequest> act,
+            VodDetails vod,
+            DateTimeOffset now)
         {
-            var length = vod.IsUpcoming ? "Upcoming" : vod.Length.ToTotalHoursText();
-            var recordedAt = vod.RecordedAt.ToString("MMM dd, yyyy", RecordedDateCulture);
-            return new ItemText(key, act)
+            var title = vod.Title ?? "";
+            var description = vod.Description ?? "";
+            var toolTip = description.Length == 0 ? title : $"{title}\n\n{description}";
+            var length = vod.IsUpcoming ? "Upcoming" : vod.IsLive ? "Live" : vod.Length.ToClockText();
+            var viewCount = vod.ViewCount?.ToAbbreviatedCount() ?? "";
+            var views = viewCount.Length == 0 ? "" : $"{viewCount} views";
+            var exactViews = vod.ViewCount is { } count ? string.Create(CultureInfo.CurrentCulture, $"{count:N0} views") : "";
+            var creator = vod.Creator == null ? "" : $"Clipped by {vod.Creator}";
+
+            // The platforms report UTC. The time follows the Windows 12- or 24-hour setting; the date keeps the tile's language.
+            var hasDate = vod.RecordedAt != default;
+            var local = vod.RecordedAt.ToLocalTime();
+            var time = local.ToString("t", CultureInfo.CurrentCulture);
+            var recordedAt = hasDate ? $"{local.ToString("ddd, MMM d, yyyy", VodTileCulture)} {time}" : "";
+            var spokenDate = hasDate ? $"{local.ToString("MMMM d, yyyy", VodTileCulture)} {time}" : "";
+            var text = new ItemText(key, act)
             {
+                ToolTip = toolTip,
                 Length = length,
+                Views = views,
+                ViewCount = viewCount,
+                ExactViews = exactViews,
+                Creator = creator,
                 RecordedAt = recordedAt,
-                status = ItemStatus(vod.Description, length, recordedAt),
+                recordedTime = vod.RecordedAt,
+                showsAge = hasDate && !vod.IsUpcoming,
+                // A screen reader cannot hover to open the tooltips, so the status gives the exact view count and date.
+                status = ItemStatus(creator, description, length, exactViews, spokenDate),
             };
+
+            if (vod.IsUpcoming && hasDate) text.Age = local.ToString("MMM dd, yyyy", VodTileCulture);
+            text.UpdateAge(now);
+            return text;
+        }
+
+        /// <summary>Brings the age up to date, rebuilding its text only when it changes; true when it changed.</summary>
+        public bool UpdateAge(DateTimeOffset now)
+        {
+            if (!showsAge) return false;
+
+            var age = RelativeAge.Between(recordedTime, now);
+            if (Age.Length != 0 && age == relativeAge) return false;
+
+            relativeAge = age;
+            Age = age.ToString();
+            return true;
         }
 
         public AutomationItem FollowedRow(

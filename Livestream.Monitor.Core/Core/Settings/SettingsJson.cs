@@ -58,6 +58,8 @@ internal static class SettingsJson
             writer.WriteEndObject();
         }
 
-        return JsonSerializer.Deserialize(buffer.WrittenSpan, SavedJson.Compact.Settings);
+        var settings = JsonSerializer.Deserialize(buffer.WrittenSpan, SavedJson.Compact.Settings);
+        settings.Twitch?.UpdateDefaultVodCommand();
+        return settings;
     }
 }

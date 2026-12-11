@@ -24,13 +24,17 @@ namespace Livestream.Monitor.Model.ApiClients
     {
         public const string API_NAME = "twitchtv";
 
-        private static class VodType
-        {
-            public const string Archive = "archive";
-            public const string Highlight = "highlight";
-            public const string Upload = "upload";
-            public const string All = "all";
-        }
+        // The VOD types users choose from and the Helix video type each requests; clips come from their own endpoint
+        // and are always most viewed first. Helix returns past broadcasts out of view order when sorted by views:
+        // https://github.com/twitchdev/issues/issues/1027
+        private const string ClipsVodType = "Clips";
+        private static readonly (string VodType, string HelixType, bool SortsByViews)[] VodTypeChoices =
+        [
+            ("VODs", "archive", false),
+            (ClipsVodType, null, false),
+            ("Highlights", "highlight", true),
+            ("Uploads", "upload", true),
+        ];
 
         private const string RedirectUri = @"https://github.com/laurencee/Livestream.Monitor";
         private const string BaseUrl = @"https://www.twitch.tv/";
@@ -40,8 +44,8 @@ namespace Livestream.Monitor.Model.ApiClients
         private readonly HashSet<ChannelIdentifier> monitoredChannels = [];
         private readonly Dictionary<string, string> gameNameToIdMap = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, User> streamDisplayNameToUserMap = new();
-        private readonly ConcurrentDictionary<TopStreamQuery, (long RequestId, string Cursor)> topStreamsPaginationKeyMap = new();
-        private readonly ConcurrentDictionary<VodQuery, (long RequestId, string Cursor)> vodsPaginationKeyMap = new();
+        private readonly ConcurrentDictionary<TopStreamQuery, NextPage> topStreamsPaginationKeyMap = new();
+        private readonly ConcurrentDictionary<VodQuery, NextPage> vodsPaginationKeyMap = new();
         private long paginationRequestId;
 
         public string ApiName => API_NAME;
@@ -60,12 +64,21 @@ namespace Livestream.Monitor.Model.ApiClients
         public bool CanAuthorizeWithoutUserInput => false;
         public bool HasQuickQuerySupport => false;
 
-        public List<string> VodTypes { get; } =
-        [
-            VodType.Archive,
-            VodType.Highlight,
-            VodType.Upload
-        ];
+        public List<string> VodTypes { get; } = [.. VodTypeChoices.Select(choice => choice.VodType)];
+
+        public bool HasVodAgeFilter(string vodType) => vodType.IsEqualTo(ClipsVodType);
+
+        public bool HasVodSortOrder(string vodType) => FindVodTypeChoice(vodType).SortsByViews;
+
+        // A loop, since the toolbar asks every frame and a capturing lambda would allocate.
+        private static (string VodType, string HelixType, bool SortsByViews) FindVodTypeChoice(string vodType)
+        {
+            foreach (var choice in VodTypeChoices)
+                if (choice.VodType.IsEqualTo(vodType))
+                    return choice;
+
+            return default;
+        }
 
         public async Task Authorize(IUserDialogs screen)
         {
@@ -252,7 +265,7 @@ namespace Livestream.Monitor.Model.ApiClients
 
         public Task<List<LivestreamQueryResult>> QueryChannelsQuickly(CancellationToken cancellationToken) => QueryChannels(cancellationToken);
 
-        public async Task<IReadOnlyCollection<VodDetails>> GetVods(VodQuery vodQuery)
+        public async Task<VodsResponse> GetVods(VodQuery vodQuery)
         {
             if (vodQuery == null) throw new ArgumentNullException(nameof(vodQuery));
             if (string.IsNullOrWhiteSpace(vodQuery.StreamDisplayName)) throw new ArgumentNullException(nameof(vodQuery.StreamDisplayName));
@@ -260,47 +273,56 @@ namespace Livestream.Monitor.Model.ApiClients
             var requestId = Interlocked.Increment(ref paginationRequestId);
 
             var user = await FindUser(vodQuery.StreamDisplayName);
-            if (user == null) return new List<VodDetails>();
+            if (user == null) return new VodsResponse();
 
             vodsPaginationKeyMap.TryGetValue(vodQuery, out var page);
-            var vodType = MapToHelixVodType(vodQuery.VodTypes);
-            var getVideosQuery = new GetVideosQuery()
-            {
-                UserId = user.Id,
-                First = vodQuery.Take,
-                Type = vodType,
-                CursorPagination = new CursorPagination()
-                {
-                    After = page.Cursor
-                }
-            };
-            var videosRoot = await twitchTvHelixClient.GetVideos(getVideosQuery);
-
             var nextPageKeyLookup = new VodQuery()
             {
                 StreamDisplayName = vodQuery.StreamDisplayName,
                 Skip = vodQuery.Skip + vodQuery.Take,
                 Take = vodQuery.Take,
                 VodTypes = vodQuery.VodTypes,
+                CreatedWithinDays = vodQuery.CreatedWithinDays,
+                SortOrder = vodQuery.SortOrder,
             };
-            RememberNextPageCursor(vodsPaginationKeyMap, nextPageKeyLookup, requestId, videosRoot.Pagination.Cursor);
 
-            // Fallback: while a stream is live, its current VOD may still have a placeholder thumbnail, so use the stream's own.
-            string liveThumbnailTemplate = null;
+            var vodType = vodQuery.VodTypes.FirstOrDefault();
+            if (vodType.IsEqualTo(ClipsVodType)) return await GetClips(vodQuery, nextPageKeyLookup, user.Id, page, requestId);
+
+            var choice = FindVodTypeChoice(vodType);
+
+            var getVideosQuery = new GetVideosQuery()
+            {
+                UserId = user.Id,
+                First = vodQuery.Take,
+                Type = choice.HelixType,
+                Sort = choice.SortsByViews && vodQuery.SortOrder == VodSortOrder.Popular ? "views" : null,
+                CursorPagination = new CursorPagination()
+                {
+                    After = page.Cursor
+                }
+            };
+            var videosRoot = await twitchTvHelixClient.GetVideos(getVideosQuery);
+            var nextCursor = videosRoot.Pagination.Cursor;
+            RememberNextPage(vodsPaginationKeyMap, nextPageKeyLookup, new NextPage(requestId, nextCursor));
+
+            // While a stream is live, its VOD may still have a placeholder thumbnail. The stream lends it one and marks it live.
+            Stream liveStream = null;
             if (videosRoot.Videos.Any(video => IsProcessingVodThumbnail(video.ThumbnailTemplateUrl)))
             {
                 var streamsRoot = await twitchTvHelixClient.GetStreams(new GetStreamsQuery()
                 {
                     UserIds = [user.Id],
                 });
-                liveThumbnailTemplate = streamsRoot.Streams.FirstOrDefault()?.ThumbnailTemplateUrl;
+                liveStream = streamsRoot.Streams.FirstOrDefault();
             }
 
             var vods = videosRoot.Videos.Select(video =>
             {
+                var isLive = liveStream != null && video.StreamId == liveStream.Id;
                 var thumbnailTemplate = video.ThumbnailTemplateUrl;
-                if (IsProcessingVodThumbnail(thumbnailTemplate) && !string.IsNullOrWhiteSpace(liveThumbnailTemplate))
-                    thumbnailTemplate = liveThumbnailTemplate;
+                if (isLive && IsProcessingVodThumbnail(thumbnailTemplate) && !string.IsNullOrWhiteSpace(liveStream.ThumbnailTemplateUrl))
+                    thumbnailTemplate = liveStream.ThumbnailTemplateUrl;
 
                 var largeThumbnail = ResolveLargeThumbnailUrl(thumbnailTemplate);
                 // stupid fucking new duration format from twitch instead of just returning seconds or some other sensible value
@@ -310,22 +332,66 @@ namespace Livestream.Monitor.Model.ApiClients
                 var secs = match.Groups["secs"].Value;
                 var timespan = new TimeSpan(hours.ToInt(), mins.ToInt(), secs.ToInt());
 
-                var singleLineTitle = video.Title.Replace("\r\n", " ").Replace('\n', ' ').TrimEnd();
-
                 return new VodDetails
                 {
                     Url = video.Url,
                     Length = timespan,
                     RecordedAt = video.CreatedAt,
                     Description = VodDetails.NormalizeDescription(video.Description),
-                    Title = singleLineTitle,
+                    Title = ToSingleLine(video.Title),
+                    ViewCount = video.ViewCount,
+                    IsLive = isLive,
                     PreviewImage = largeThumbnail,
                     ApiClient = this,
                 };
             }).ToList();
 
-            return vods;
+            // Helix returns a cursor even after the last video, so a short page is the last.
+            var hasNextPage = !string.IsNullOrEmpty(nextCursor) && videosRoot.Videos.Count >= getVideosQuery.First;
+            return new VodsResponse { Vods = vods, HasNextPage = hasNextPage };
         }
+
+        private async Task<VodsResponse> GetClips(
+            VodQuery vodQuery,
+            VodQuery nextPageKeyLookup,
+            string broadcasterId,
+            NextPage page,
+            long requestId)
+        {
+            var getClipsQuery = new GetClipsQuery
+            {
+                BroadcasterId = broadcasterId,
+                First = vodQuery.Take,
+                CursorPagination = new CursorPagination { After = page.Cursor },
+            };
+            DateTimeOffset? windowStart = null;
+            if (vodQuery.CreatedWithinDays is { } days)
+            {
+                // Later pages reuse the first page's window so the cursor keeps addressing the same result set.
+                windowStart = page.ClipWindowStart ?? DateTimeOffset.UtcNow.AddDays(-days);
+                getClipsQuery.StartedAt = windowStart;
+                getClipsQuery.EndedAt = windowStart.Value.AddDays(days);
+            }
+
+            var clipsRoot = await twitchTvHelixClient.GetClips(getClipsQuery);
+            var nextCursor = clipsRoot.Pagination.Cursor;
+            RememberNextPage(vodsPaginationKeyMap, nextPageKeyLookup, new NextPage(requestId, nextCursor, windowStart));
+
+            var clips = clipsRoot.Clips.Select(clip => new VodDetails
+            {
+                Url = clip.Url,
+                Length = TimeSpan.FromSeconds(clip.Duration),
+                RecordedAt = clip.CreatedAt,
+                Title = ToSingleLine(clip.Title),
+                ViewCount = clip.ViewCount,
+                Creator = clip.CreatorName,
+                PreviewImage = clip.ThumbnailUrl,
+                ApiClient = this,
+            }).ToList();
+            return new VodsResponse { Vods = clips, HasNextPage = !string.IsNullOrEmpty(nextCursor) };
+        }
+
+        private static string ToSingleLine(string text) => text.Replace("\r\n", " ").Replace('\n', ' ').TrimEnd();
 
         // Helix accepts Twitch's broadcast languages but has no language-list endpoint.
         // https://kawcco.com/twitch-graphql-api/language.doc.html
@@ -380,7 +446,7 @@ namespace Livestream.Monitor.Model.ApiClients
                 Skip = topStreamQuery.Skip + topStreamQuery.Take,
                 Take = topStreamQuery.Take,
             };
-            RememberNextPageCursor(topStreamsPaginationKeyMap, nextPageKeyLookup, requestId, topStreams.Pagination?.Cursor);
+            RememberNextPage(topStreamsPaginationKeyMap, nextPageKeyLookup, new NextPage(requestId, topStreams.Pagination?.Cursor));
 
             var livestreamModels = new List<LivestreamModel>();
             foreach (var stream in topStreams.Streams.Take(topStreamQuery.Take))
@@ -545,32 +611,18 @@ namespace Livestream.Monitor.Model.ApiClients
             return user;
         }
 
-        private static void RememberNextPageCursor<TQuery>(
-            ConcurrentDictionary<TQuery, (long RequestId, string Cursor)> cache,
-            TQuery nextPage,
-            long requestId,
-            string cursor)
+        /// <summary>A page's cursor and the clip window its query repeats, from the request that loaded the page before it.</summary>
+        private readonly record struct NextPage(long RequestId, string Cursor, DateTimeOffset? ClipWindowStart = null);
+
+        private static void RememberNextPage<TQuery>(ConcurrentDictionary<TQuery, NextPage> cache, TQuery nextPageQuery, NextPage nextPage)
             where TQuery : PagedQuery
         {
             // A slow response must not replace the cursor from a newer request for the same page.
             cache.AddOrUpdate(
-                key: nextPage,
+                key: nextPageQuery,
                 addValueFactory: static (_, current) => current,
                 updateValueFactory: static (_, previous, current) => current.RequestId > previous.RequestId ? current : previous,
-                factoryArgument: (RequestId: requestId, Cursor: cursor));
-        }
-
-        private static string MapToHelixVodType(IEnumerable<string> vodTypes)
-        {
-            var selectedVodType = vodTypes?.FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(selectedVodType)) return null;
-
-            if (selectedVodType.IsEqualTo(VodType.Archive)) return VodType.Archive;
-            if (selectedVodType.IsEqualTo(VodType.Highlight)) return VodType.Highlight;
-            if (selectedVodType.IsEqualTo(VodType.Upload)) return VodType.Upload;
-            if (selectedVodType.IsEqualTo(VodType.All)) return VodType.All;
-
-            return null;
+                factoryArgument: nextPage);
         }
 
         private static bool IsProcessingVodThumbnail(string thumbnailTemplateUrl)

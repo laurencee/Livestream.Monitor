@@ -38,6 +38,14 @@ namespace Livestream.Monitor.Model
 
         public bool IsUpcoming { get; init; }
 
+        public bool IsLive { get; init; }
+
+        /// <summary>Null when there is no view count to show, e.g. for an upcoming video.</summary>
+        public long? ViewCount { get; init; }
+
+        /// <summary>Who made a clip; null for other VODs.</summary>
+        public string Creator { get; init; }
+
         public IApiClient ApiClient { get; init; }
     }
 }
