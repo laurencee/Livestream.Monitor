@@ -80,13 +80,20 @@ internal sealed class WindowAutomation
     /// </summary>
     public void RaiseChanges()
     {
+        if (released) return;
+
         var previous = raisedTree;
         var current = Tree;
-        if (released || ReferenceEquals(previous, current)) return;
-
         raisedTree = current;
         if (!UiAutomation.UiaClientsAreListening()) return;
 
+        // An unchanged frame keeps its tree, but the window can still have regained the keyboard focus.
+        if (!ReferenceEquals(previous, current)) RaiseTreeChanges(previous, current);
+        RaiseFocusChange(current);
+    }
+
+    private void RaiseTreeChanges(AutomationTree previous, AutomationTree current)
+    {
         // A closed menu is no longer drawn, so the window reports that it closed. That comes before the opening of a menu that replaced it.
         var previousNodes = previous.Nodes;
         // ReSharper disable once ForCanBeConvertedToForeach - foreach over the IReadOnlyList allocates an enumerator per frame.
@@ -132,7 +139,6 @@ internal sealed class WindowAutomation
 
         windowChildrenChanged |= !HasSameChildren(before: previous, beforeParent: -1, after: current, afterParent: -1);
         RaiseStructureChanges(current, windowChildrenChanged);
-        RaiseFocusChange(current);
     }
 
     /// <summary>A number unique to the key within the window, kept while the window exists.</summary>
@@ -447,8 +453,7 @@ internal sealed partial class RootProvider(WindowAutomation owner) :
     IRawElementProviderFragment? IRawElementProviderFragmentRoot.ElementProviderFromPoint(double x, double y)
     {
         var tree = owner.Tree;
-        var node = tree.FindAt(owner.ToClient(x, y));
-        return node == null ? null : owner.Element(tree, tree.IndexOf(node.Key));
+        return tree.FindAt(owner.ToClient(x, y)) is { } node ? owner.Element(tree, tree.IndexOf(node.Key)) : null;
     }
 
     IRawElementProviderFragment? IRawElementProviderFragmentRoot.GetFocus()

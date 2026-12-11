@@ -90,6 +90,99 @@ internal sealed unsafe partial class WicFactory(void* pointer) : ComObject(point
         }
     }
 
+    /// <summary>
+    /// Decodes the first frame of an encoded image, converts it to the pixel format and scales it to the size with Fant
+    /// interpolation into the buffer. Its interfaces are used through raw pointers, so decoding allocates no managed
+    /// objects, as befits an image decoded each time the pointer moves to another item.
+    /// </summary>
+    public void DecodeScaled(
+        ReadOnlySpan<byte> encoded,
+        in Guid pixelFormat,
+        int width,
+        int height,
+        uint stride,
+        Span<byte> pixels)
+    {
+        void* stream = null;
+        void* decoder = null;
+        void* frame = null;
+        void* converter = null;
+        void* scaler = null;
+        var format = pixelFormat;
+
+        try
+        {
+            fixed (byte* data = encoded)
+            fixed (byte* target = pixels)
+            {
+                Check(((delegate* unmanaged<void*, void**, int>)Methods[CreateStreamSlot])(Pointer, &stream));
+                const int InitializeFromMemorySlot = 16;
+                var initializeStream = (delegate* unmanaged<void*, byte*, uint, int>)Slot(stream, InitializeFromMemorySlot);
+                Check(initializeStream(stream, data, (uint)encoded.Length));
+
+                const uint CacheOnLoad = 1;
+                var createDecoder = (delegate* unmanaged<void*, void*, void*, uint, void**, int>)Methods[CreateDecoderFromStreamSlot];
+                Check(createDecoder(
+                    Pointer,
+                    stream,
+                    null,
+                    CacheOnLoad,
+                    &decoder));
+                const int GetFrameSlot = 13;
+                Check(((delegate* unmanaged<void*, uint, void**, int>)Slot(decoder, GetFrameSlot))(decoder, 0, &frame));
+
+                Check(((delegate* unmanaged<void*, void**, int>)Methods[CreateFormatConverterSlot])(Pointer, &converter));
+                const int ConverterInitializeSlot = 8;
+                var initializeConverter =
+                    (delegate* unmanaged<void*, void*, Guid*, uint, void*, double, uint, int>)Slot(converter, ConverterInitializeSlot);
+
+                Check(initializeConverter(
+                    converter,
+                    frame,
+                    &format,
+                    0,
+                    null,
+                    0,
+                    0));
+
+                Check(((delegate* unmanaged<void*, void**, int>)Methods[CreateBitmapScalerSlot])(Pointer, &scaler));
+                const int ScalerInitializeSlot = 8;
+                const uint Fant = 3;
+                var initializeScaler = (delegate* unmanaged<void*, void*, uint, uint, uint, int>)Slot(scaler, ScalerInitializeSlot);
+                Check(initializeScaler(
+                    scaler,
+                    converter,
+                    (uint)width,
+                    (uint)height,
+                    Fant));
+
+                const int CopyPixelsSlot = 7;
+                var copy = (delegate* unmanaged<void*, void*, uint, uint, byte*, int>)Slot(scaler, CopyPixelsSlot);
+                Check(copy(
+                    scaler,
+                    null,
+                    stride,
+                    (uint)pixels.Length,
+                    target));
+            }
+        }
+        finally
+        {
+            Release(scaler);
+            Release(converter);
+            Release(frame);
+            Release(decoder);
+            Release(stream);
+        }
+
+        static void* Slot(void* instance, int slot) => (*(void***)instance)[slot];
+
+        static void Release(void* instance)
+        {
+            if (instance != null) ((delegate* unmanaged<void*, uint>)Slot(instance, ReleaseSlot))(instance);
+        }
+    }
+
     /// <summary>Encodes 32-bit pixels, rows from the top, as a PNG into the stream.</summary>
     public void EncodePng(
         ComObject stream,
@@ -123,24 +216,6 @@ internal sealed unsafe partial class WicFactory(void* pointer) : ComObject(point
             pixels);
         frame.Commit();
         encoder.Commit();
-    }
-
-    /// <summary>Scales the source to the size with Fant interpolation, which suits downscaling photos.</summary>
-    public WicBitmapScaler CreateScaler(ComObject source, int width, int height)
-    {
-        Check(((delegate* unmanaged<void*, out void*, int>)Methods[CreateBitmapScalerSlot])(Pointer, out var created));
-        var scaler = new WicBitmapScaler(created);
-
-        try
-        {
-            scaler.Initialize(source, (uint)width, (uint)height);
-            return scaler;
-        }
-        catch
-        {
-            scaler.Dispose();
-            throw;
-        }
     }
 
     private WicStream CreateStream()
@@ -264,33 +339,4 @@ internal sealed unsafe class WicFrameEncode(void* pointer) : ComObject(pointer)
     }
 
     public void Commit() => Check(((delegate* unmanaged<void*, int>)Methods[CommitSlot])(Pointer));
-}
-
-/// <summary>IWICBitmapScaler, with the IWICBitmapSource pixel copy it inherits.</summary>
-internal sealed unsafe class WicBitmapScaler(void* pointer) : ComObject(pointer)
-{
-    private const int CopyPixelsSlot = 7;
-    private const int InitializeSlot = 8;
-
-    public void Initialize(ComObject source, uint width, uint height)
-    {
-        const uint Fant = 3;
-        var initialize = (delegate* unmanaged<void*, void*, uint, uint, uint, int>)Methods[InitializeSlot];
-        Check(initialize(Pointer, source.Pointer, width, height, Fant));
-    }
-
-    /// <summary>Copies every scaled row, from the top, into the buffer.</summary>
-    public void CopyPixels(uint stride, Span<byte> buffer)
-    {
-        var copy = (delegate* unmanaged<void*, void*, uint, uint, byte*, int>)Methods[CopyPixelsSlot];
-        fixed (byte* pixels = buffer)
-        {
-            Check(copy(
-                Pointer,
-                null,
-                stride,
-                (uint)buffer.Length,
-                pixels));
-        }
-    }
 }

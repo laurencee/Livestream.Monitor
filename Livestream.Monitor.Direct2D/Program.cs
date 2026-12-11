@@ -36,7 +36,7 @@ internal static class Program
     public static string WindowLocationPath => Path.Combine(localDataDirectory, WindowLocationFile.FileName);
     public static string CachePath => Path.Combine(localDataDirectory, CacheHandler.CacheFileName);
 
-    public static string? MonitorName { get; private set; }
+    public static string? MonitorName { get; internal set; }
     public static int WindowWidth { get; private set; } = 810;
     public static int WindowHeight { get; private set; } = MonitorWindow.DefaultHeight;
     public static UiDispatcher Dispatcher { get; private set; } = null!;

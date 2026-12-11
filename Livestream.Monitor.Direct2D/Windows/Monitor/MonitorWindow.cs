@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Livestream.Monitor.Core.UI;
 using Livestream.Monitor.Core;
@@ -72,7 +73,11 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
     private const int GameSuggestionDelayMilliseconds = 250;
     private const int VodQueryDelayMilliseconds = 500;
     private static readonly string[] ColumnNames = ["LIVE", "NAME", "STATUS", "GAME", "VIEWERS", "UPTIME"];
-    private static readonly string[] PageSizeLabels = Array.ConvertAll(PageSizes.ToArray(), static size => size.ToString(CultureInfo.InvariantCulture));
+    private static readonly string[] ColumnIds = Enumerable.Range(0, ColumnNames.Length).Select(static i => "column." + i).ToArray();
+
+    // YouTube's uploads endpoint accepts at most 50 results per request.
+    private static readonly int[] PageSizes = [15, 30, 50];
+    private static readonly string[] PageSizeLabels = Array.ConvertAll(PageSizes, static size => size.ToString(CultureInfo.InvariantCulture));
     private static readonly string[] SortProperties =
     [
         nameof(LivestreamModel.Live), nameof(LivestreamModel.DisplayName), nameof(LivestreamModel.Description),
@@ -102,8 +107,24 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
     private readonly PopularLivestreamWatcher popularStreams;
     private readonly ImageCache images;
     private readonly VerticalScrollBar scrollBar;
+
+    // Where each grid column starts, and the table's right edge, as last laid out.
+    private readonly float[] columnStarts = new float[ColumnNames.Length + 1];
+
+    // What each row or tile shows for its stream or VOD, kept for as long as that stream or VOD.
+    private readonly ConditionalWeakTable<LivestreamModel, ItemText> rowTexts = new();
+    private readonly ConditionalWeakTable<LivestreamModel, ItemText> topStreamTexts = new();
+    private readonly ConditionalWeakTable<VodDetails, ItemText> vodTexts = new();
+    private readonly IndexedValues<string> rowIds = new(static i => $"row.{i}");
+    private readonly IndexedValues<string> tileIds = new(static i => $"tile.{i}");
+    private readonly IndexedValues<string> tileDescriptionIds = new(static i => $"tile.{i}.description");
+    private readonly IndexedValues<string> tileGameIds = new(static i => $"tile.{i}.game");
+    private readonly IndexedValues<string> tileFlagIds = new(static i => $"tile.{i}.flag");
+    private readonly IndexedValues<string> tileTitleIds = new(static i => $"tile.{i}.title");
+    private readonly IndexedValues<string> pageLabels = new(static pageNumber => $"Page {pageNumber + 1}");
     private ThemePalette palette;
     private ReleaseNotice? releaseNotice;
+    private string? releaseNoticeVersion;
     private SettingsPane? settingsPane;
     private bool confirmingSettingsClose;
     private double? settingsShakeStarted;
@@ -158,9 +179,9 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         this.notifications = notifications;
         scrollBar = new VerticalScrollBar(ScrollTo);
         var clients = state.ApiClientFactory.GetAll().ToArray();
-        providers = new ProviderChoices(clients);
-        topStreamProviders = new ProviderChoices(clients.Where(api => api.HasTopStreamsSupport).ToArray());
-        vodProviders = new ProviderChoices(clients.Where(api => api.HasVodViewerSupport).ToArray());
+        providers = new ProviderChoices(clients, SelectProvider);
+        topStreamProviders = new ProviderChoices(clients.Where(api => api.HasTopStreamsSupport).ToArray(), SelectProvider);
+        vodProviders = new ProviderChoices(clients.Where(api => api.HasVodViewerSupport).ToArray(), SelectProvider);
         filterValues = [MonitorWindowState.AllProviders, .. clients.Select(api => api.ApiName)];
         filterDisplayNames = [MonitorWindowState.AllProviders, .. providers.Names];
         palette = Theme.Create(state.SettingsHandler.Settings);
@@ -313,7 +334,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "top",
             "Top Streams",
             topBounds,
-            () => SwitchPage(MonitorPage.TopStreams),
+            ShowTopStreams,
             enabled: canBrowseTop,
             chrome: true,
             toolTip: canBrowseTop ? "Browse top streams" : "No configured platform supports Top Streams.",
@@ -325,7 +346,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "vod",
             "VOD browser",
             vodBounds,
-            () => SwitchPage(MonitorPage.Vods),
+            ShowVods,
             enabled: canBrowseVods,
             chrome: true,
             toolTip: canBrowseVods ? "Browse recorded videos" : "No configured platform supports VOD browsing.",
@@ -336,7 +357,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             id: "settings",
             text: "⚙",
             bounds: settingsBounds,
-            action: ToggleSettings,
+            action: ToggleSettingsAction,
             chrome: true,
             name: "Settings"
         );
@@ -387,7 +408,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
 
         var close = new RectangleF(x: width - NoticeHeight, y: TitleHeight, width: NoticeHeight, height: NoticeHeight);
         var linkWidth = notice.Url == null ? 0 : MeasureWidth("Read release notes", TextSize) + 2 * Margin;
-        var version = "Updated to " + notice.VersionText;
+        var version = releaseNoticeVersion ??= "Updated to " + notice.VersionText;
         var available = Math.Max(0, close.Left - linkWidth - Margin);
         var versionWidth = Math.Min(available, MeasureWidth(version, TextSize) + Margin);
         var versionBounds = strip with { X = Margin, Width = versionWidth };
@@ -404,11 +425,22 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         if (notice.Url != null)
         {
             var link = strip with { X = versionBounds.Right + titleWidth, Width = linkWidth };
-            Ui.PanelAction("update.notes", "Read release notes", link, () => _ = OpenReleaseNotes(notice.Url), underline: true);
+            Ui.PanelAction(id: "update.notes", text: "Read release notes", link, OpenNoticeReleaseNotes, underline: true);
         }
 
-        Ui.PanelAction("update.dismiss", "×", close, () => { releaseNotice = null; NeedsPaint = true; }, name: "Dismiss update notice");
+        Ui.PanelAction(id: "update.dismiss", text: "×", close, DismissReleaseNotice, name: "Dismiss update notice");
     }
+
+    private Action OpenNoticeReleaseNotes => field ??= () =>
+    {
+        if (releaseNotice?.Url is { } url) _ = OpenReleaseNotes(url);
+    };
+
+    private Action DismissReleaseNotice => field ??= () =>
+    {
+        releaseNotice = null;
+        NeedsPaint = true;
+    };
 
     private async Task OpenReleaseNotes(Uri url)
     {
@@ -429,11 +461,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "Name filter",
             "Name...",
             filterBounds,
-            value =>
-            {
-                state.Filter = value;
-                FilterChanged();
-            },
+            NameFilterChanged,
             clear: true
         );
         var filterIndex = Array.IndexOf(filterValues, state.ProviderFilter);
@@ -445,23 +473,14 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             filterDisplayNames,
             filterIndex,
             filterProviderBounds,
-            index =>
-            {
-                state.ProviderFilter = filterValues[index];
-                FilterChanged();
-            }
+            ProviderFilterChanged
         );
         var onlineBounds = new RectangleF(x: 205 + PlatformFilterExtraWidth, y: y, width: 24, height: Height);
         Ui.Button(
             "filter.online",
             "",
             onlineBounds,
-            () =>
-            {
-                state.OnlineOnly = !state.OnlineOnly;
-                state.SettingsHandler.Settings.ShowOnlineOnly = state.OnlineOnly;
-                FilterChanged();
-            },
+            ToggleOnlineOnly,
             toolTip: "Show live channels only",
             name: "Online only",
             toggled: state.OnlineOnly
@@ -481,7 +500,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "chat",
             "CHAT",
             chatBounds,
-            () => _ = OpenChat(state.SelectedStream),
+            OpenSelectedChat,
             CanOpenChat(state.SelectedStream)
         );
         var refreshBounds = new RectangleF(x: 299 + PlatformFilterExtraWidth, y: y, width: 21, height: Height);
@@ -490,7 +509,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             id: "refresh",
             text: "↻",
             refreshBounds,
-            action: () => _ = Query(),
+            action: Refresh,
             enabled: canRefresh,
             toolTip: "Refresh Livestreams",
             name: "Refresh"
@@ -498,7 +517,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         Separator(328 + PlatformFilterExtraWidth);
         var extra = Math.Max(0, width - Program.WindowWidth);
         var channelBounds = new RectangleF(x: 336 + PlatformFilterExtraWidth, y: y, width: 150 + extra, height: Height);
-        Ui.Input(id: "channel", name: "New channel", placeholder: "Channel name or ID...", channelBounds, enter: () => _ = AddChannel());
+        Ui.Input(id: "channel", name: "New channel", placeholder: "Channel name or ID...", channelBounds, enter: AddEnteredChannel);
         var providerBounds = new RectangleF(x: 490 + PlatformFilterExtraWidth + extra, y: y, width: 80, height: Height);
         DrawProviderCombo(providerBounds);
         var addBounds = new RectangleF(x: 574 + PlatformFilterExtraWidth + extra, y: y, width: 19, height: Height);
@@ -507,7 +526,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             id: "add",
             text: "+",
             addBounds,
-            action: () => _ = AddChannel(),
+            action: AddEnteredChannel,
             enabled: canAdd,
             toolTip: "Add channel",
             name: "Add"
@@ -518,7 +537,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "import",
             "Import…",
             importBounds,
-            () => _ = Import(),
+            ImportFollows,
             !state.Busy,
             toolTip: "Import followed channels"
         );
@@ -555,7 +574,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             id: "back",
             text: "◀",
             backBounds,
-            action: () => SwitchPage(MonitorPage.Followed),
+            action: ShowFollowed,
             size: BackGlyphSize,
             toolTip: "Go back to livestream list",
             name: "Back",
@@ -574,7 +593,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
                 id: "refresh",
                 text: "↻",
                 refreshBounds,
-                action: ApplyTopStreamFilters,
+                action: ApplyTopStreamFiltersAction,
                 enabled: !state.Busy,
                 size: RefreshGlyphSize,
                 toolTip: "Refresh Top Streams",
@@ -594,27 +613,19 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "Channel",
             "Channel name/ID",
             channelBounds,
-            _ =>
-            {
-                state.InvalidateContentQuery();
-                vodQueryDue = Environment.TickCount64 + VodQueryDelayMilliseconds;
-            },
-            () =>
-            {
-                vodQueryDue = 0;
-                QueueQuery();
-            },
+            VodChannelChanged,
+            VodChannelEntered,
             trailing: DropDownArrowWidth
         );
         var channelsBounds = channelBounds with { X = channelBounds.Right - DropDownArrowWidth, Width = DropDownArrowWidth };
         var provider = SelectedProvider;
-        var hasKnownChannels = state.StreamsModel.Livestreams.Any(stream => stream.ApiClient == provider);
+        var hasKnownChannels = HasFollowedChannels(provider);
         Ui.DropDownButton(
             id: "vod.channels",
             input: "vod.channel",
             bounds: channelsBounds,
             frame: channelBounds,
-            action: ShowKnownStreams,
+            action: ShowKnownStreamsAction,
             menuId: "vod.known",
             enabled: hasKnownChannels,
             name: "Known channels",
@@ -630,17 +641,72 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             types,
             vodTypeIndex,
             typeBounds,
-            index =>
-            {
-                vodTypeIndex = index;
-                state.PageNumber = 0;
-                _ = Query();
-            },
+            VodTypeChanged,
             !state.Busy && types.Count != 0
         );
     }
 
-    private static float[] ColumnStarts(float width)
+    private Action ShowFollowed => field ??= () => SwitchPage(MonitorPage.Followed);
+    private Action ShowTopStreams => field ??= () => SwitchPage(MonitorPage.TopStreams);
+    private Action ShowVods => field ??= () => SwitchPage(MonitorPage.Vods);
+    private Action ToggleSettingsAction => field ??= ToggleSettings;
+    private Action Refresh => field ??= () => _ = Query();
+    private Action OpenSelectedChat => field ??= () => _ = OpenChat(state.SelectedStream);
+    private Action AddEnteredChannel => field ??= () => _ = AddChannel();
+    private Action ImportFollows => field ??= () => _ = Import();
+    private Action ShowKnownStreamsAction => field ??= ShowKnownStreams;
+
+    private Action<string> NameFilterChanged => field ??= value =>
+    {
+        state.Filter = value;
+        FilterChanged();
+    };
+
+    private Action<int> ProviderFilterChanged => field ??= index =>
+    {
+        state.ProviderFilter = filterValues[index];
+        FilterChanged();
+    };
+
+    private Action ToggleOnlineOnly => field ??= () =>
+    {
+        state.OnlineOnly = !state.OnlineOnly;
+        state.SettingsHandler.Settings.ShowOnlineOnly = state.OnlineOnly;
+        FilterChanged();
+    };
+
+    private Action<string> VodChannelChanged => field ??= _ =>
+    {
+        state.InvalidateContentQuery();
+        vodQueryDue = Environment.TickCount64 + VodQueryDelayMilliseconds;
+    };
+
+    private Action VodChannelEntered => field ??= () =>
+    {
+        vodQueryDue = 0;
+        QueueQuery();
+    };
+
+    private Action<int> VodTypeChanged => field ??= index =>
+    {
+        vodTypeIndex = index;
+        state.PageNumber = 0;
+        _ = Query();
+    };
+
+    private bool HasFollowedChannels(IApiClient provider)
+    {
+        // Indexed, since a collection's enumerator is boxed.
+        var streams = state.StreamsModel.Livestreams;
+        // ReSharper disable once ForCanBeConvertedToForeach
+        for (var i = 0; i < streams.Count; i++)
+            if (streams[i].ApiClient == provider)
+                return true;
+
+        return false;
+    }
+
+    private float[] ColumnStarts(float width)
     {
         const int MinimumFlexibleWidth = 175;
         var fixedWidth = TableLeft + LiveWidth + NameWidth + ViewersWidth + UptimeWidth;
@@ -649,7 +715,14 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         var nameLeft = TableLeft + LiveWidth;
         var statusLeft = nameLeft + NameWidth;
         var viewersLeft = width - ViewersWidth - UptimeWidth;
-        return [TableLeft, nameLeft, statusLeft, statusLeft + statusWidth, viewersLeft, width - UptimeWidth, width];
+        columnStarts[0] = TableLeft;
+        columnStarts[1] = nameLeft;
+        columnStarts[2] = statusLeft;
+        columnStarts[3] = statusLeft + statusWidth;
+        columnStarts[4] = viewersLeft;
+        columnStarts[5] = width - UptimeWidth;
+        columnStarts[6] = width;
+        return columnStarts;
     }
 
     private void DrawGrid(SizeF size)
@@ -688,7 +761,6 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
 
         for (var i = 0; i < ColumnNames.Length; i++)
         {
-            var column = i;
             var bounds = new RectangleF(
                 x: starts[i],
                 y: ToolbarBottom,
@@ -711,7 +783,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
                 DrawSortArrow(labelBounds.X + labelWidth, bounds.Y, ascending);
             }
 
-            Ui.Hit(id: "column." + i, bounds: bounds, action: () => Sort(column), name: ColumnNames[i]);
+            Ui.Hit(id: ColumnIds[i], bounds: bounds, action: SortActions[i], name: ColumnNames[i]);
 
             // The separator spans the header and its rule.
             var separator = new RectangleF(x: bounds.Right - 1, y: bounds.Y, width: 1, height: HeaderHeight);
@@ -719,8 +791,8 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         }
 
         var listBounds = new RectangleF(x: 0, y: top, width: tableWidth, height: Math.Max(0, size.Height - top));
-        var selectedKey = state.SelectedStream is { } chosen ? RowKey(chosen) : null;
-        Action focusList = () => FocusContentList(MonitorPage.Followed);
+        var selectedKey = state.SelectedStream is { } chosen ? RowText(chosen).Key : null;
+        var focusList = FocusFollowedList;
 
         if (state.IsContentLoading)
         {
@@ -749,14 +821,10 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             var selected = i == state.SelectedIndex;
             var rowStates = selected ? AutomationStates.Selected : AutomationStates.None;
             if (selected && listFocused) rowStates |= AutomationStates.Focused;
-            var viewers = stream.Viewers.ToString(CultureInfo.CurrentCulture);
+            var text = RowText(stream);
             var uptime = state.GetDisplayedUptime(stream);
-            var liveState = stream.Live ? "Live" : "Offline";
-            var viewerCount = viewers + " viewers";
-            var status = ItemStatus(liveState, stream.Description, stream.Game, viewerCount, uptime);
-            var item = new AutomationItem(Position: i + 1, Count: state.Rows.Count, Status: status, Act: ItemAction(MonitorPage.Followed, stream));
-            var rowId = $"row.{i}";
-            Ui.BeginGroup(rowId, AutomationRole.DataItem, stream.DisplayName, bounds, rowStates, key: RowKey(stream), item: item);
+            var item = text.FollowedRow(stream, uptime, position: i + 1, count: state.Rows.Count);
+            Ui.BeginGroup(rowIds[i], AutomationRole.DataItem, stream.DisplayName, bounds, rowStates, key: text.Key, item: item);
 
             // The pointer's row shows the hover colour whether or not it is selected.
             var highlighted = selected && selectionActive;
@@ -770,11 +838,11 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             Cell(column: 1, stream.DisplayName);
             Cell(column: 2, stream.Description ?? "");
             Cell(column: 3, stream.Game ?? "");
-            Cell(column: 4, viewers);
+            Cell(column: 4, text.Viewers);
             Cell(column: 5, uptime);
             Ui.EndGroup();
 
-            void Cell(int column, string text)
+            void Cell(int column, string value)
             {
                 const float CellPadding = 5;
                 var cell = new RectangleF(
@@ -785,7 +853,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
                 );
 
                 // Data grid cells clip their text instead of trimming it with an ellipsis.
-                Ui.Text(text, cell, color, trim: false);
+                Ui.Text(value, cell, color, trim: false);
             }
         }
 
@@ -863,8 +931,8 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         var loading = state.IsContentLoading || queryQueued;
         var page = state.Page;
         var listName = page == MonitorPage.Vods ? "VODs" : "Top Streams";
-        var selectedKey = state.SelectedIndex >= 0 && state.SelectedIndex < ItemCount ? TileKey(state.SelectedIndex) : null;
-        Action focusList = () => FocusContentList(page);
+        var selectedKey = state.SelectedIndex >= 0 && state.SelectedIndex < ItemCount ? TileText(state.SelectedIndex).Key : null;
+        var focusList = page == MonitorPage.Vods ? FocusVodList : FocusTopStreamsList;
 
         if (loading || state.BrowsingResultIsEmpty)
         {
@@ -919,32 +987,21 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             var following = stream != null && state.IsFollowed(stream);
             var tileStates = i == state.SelectedIndex ? AutomationStates.Selected : AutomationStates.None;
             if (i == state.SelectedIndex && listFocused) tileStates |= AutomationStates.Focused;
-            Action? toggleFollow = null;
 
+            // Toggling a Top Streams tile selects it, as a first click does, then toggles following, as a second click does.
             if (stream != null)
             {
-                // Toggling a Top Streams tile selects it, as a first click does, then toggles following, as a second click does.
                 tileStates |= AutomationStates.Checkable;
                 if (following) tileStates |= AutomationStates.Checked;
                 if (state.Busy) tileStates |= AutomationStates.Disabled;
-                toggleFollow = () =>
-                {
-                    // The action runs later, after any page switch or refresh that arrived first, so the page is checked and the
-                    // tile's stream is found again. Only Top Streams tiles toggle following.
-                    var index = state.Page == MonitorPage.TopStreams ? state.Rows.IndexOf(stream) : -1;
-                    if (index < 0) return;
-
-                    state.SelectedIndex = index;
-                    _ = ToggleFollow();
-                };
             }
 
-            var tileId = $"tile.{i}";
-            var tileKey = TileKey(i);
-            var status = stream != null ? TopStreamStatus(stream) : VodStatus(state.Vods[i]);
-            var act = stream != null ? ItemAction(MonitorPage.TopStreams, stream) : ItemAction(state.Vods[i]);
-            var item = new AutomationItem(Position: i + 1, Count: ItemCount, Status: status, Act: act);
-            Ui.BeginGroup(tileId, AutomationRole.ListItem, tileName, bounds, tileStates, toggleFollow, tileKey, item);
+            var text = TileText(i);
+            var item = stream != null
+                ? text.TopStreamTile(stream, position: i + 1, count: ItemCount)
+                : text.VodTile(position: i + 1, count: ItemCount);
+
+            Ui.BeginGroup(tileIds[i], AutomationRole.ListItem, tileName, bounds, tileStates, text.ToggleFollow, text.Key, item);
             var hovered = Ui.IsPointerOver(bounds);
             var background = hovered ? palette.Highlight : following ? palette.Selection : palette.Tile;
             var color = hovered || following ? palette.AccentText : palette.Text;
@@ -971,13 +1028,12 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
                 Ui.Text(stream.DisplayName, nameBounds, color);
                 var descriptionBounds = nameBounds with { Y = nameBounds.Y + LineHeight, Width = ContentWidth };
                 Ui.Text(stream.Description ?? "", descriptionBounds, color);
-                Ui.ToolTip(id: $"tile.{i}.description", descriptionBounds, stream.Description);
+                Ui.ToolTip(id: tileDescriptionIds[i], descriptionBounds, stream.Description);
                 var gameBounds = descriptionBounds with { Y = descriptionBounds.Y + LineHeight };
                 Ui.Text(stream.Game ?? "", gameBounds, color);
-                Ui.ToolTip(id: $"tile.{i}.game", gameBounds, stream.Game);
-                var viewers = "Viewers: " + stream.Viewers.ToString(CultureInfo.CurrentCulture);
+                Ui.ToolTip(id: tileGameIds[i], gameBounds, stream.Game);
                 var viewersBounds = gameBounds with { Y = gameBounds.Y + LineHeight * 2 };
-                Ui.Text(viewers, viewersBounds, color);
+                Ui.Text(text.ViewersLabel, viewersBounds, color);
 
                 var followLabel = following ? "FOLLOWING" : null;
                 var followColor = color;
@@ -1003,8 +1059,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
                 var flagLeft = contentLeft + ContentWidth - FlagWidth;
                 var flagBounds = new RectangleF(x: flagLeft, y: y + ContentTop, width: FlagWidth, height: FlagHeight);
                 Ui.Image(flag, flagBounds);
-                var language = "Broadcast Language: " + stream.BroadcasterLanguage;
-                if (flag != null) Ui.ToolTip(id: $"tile.{i}.flag", flagBounds, language);
+                if (flag != null) Ui.ToolTip(id: tileFlagIds[i], flagBounds, text.LanguageLabel);
             }
             else
             {
@@ -1015,7 +1070,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
                 var contentWidth = layout.TileWidth - ContentPadding * 2;
                 var titleBounds = new RectangleF(x: contentLeft, y: y + 3, width: contentWidth, height: 34);
                 Ui.Text(title, titleBounds, color, weight: FontWeight.SemiBold, wrap: true);
-                Ui.ToolTip(id: $"tile.{i}.title", titleBounds, title);
+                Ui.ToolTip(id: tileTitleIds[i], titleBounds, title);
 
                 var description = vod.Description ?? "";
                 const float DescriptionTop = 38;
@@ -1025,14 +1080,12 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
                 var descriptionHeight = Math.Min(MeasureFirstTwoLines(description, contentWidth, DescriptionFontSize), AvailableHeight);
                 var descriptionBounds = new RectangleF(x: contentLeft, y: y + DescriptionTop, width: contentWidth, height: descriptionHeight);
                 Ui.Text(description, descriptionBounds, color, size: DescriptionFontSize, wrap: true);
-                Ui.ToolTip(id: $"tile.{i}.description", descriptionBounds, description);
+                Ui.ToolTip(id: tileDescriptionIds[i], descriptionBounds, description);
 
-                var length = VodLength(vod);
                 var lengthBounds = new RectangleF(x: contentLeft, y: y + LengthTop, width: contentWidth, height: 16);
-                Ui.Text(length, lengthBounds, color, size: 11);
-                var recordedAt = RecordedDate(vod);
+                Ui.Text(text.Length, lengthBounds, color, size: 11);
                 var recordedBounds = new RectangleF(x: contentLeft, y: y + 101, width: contentWidth, height: 16);
-                Ui.Text(recordedAt, recordedBounds, color, size: 11);
+                Ui.Text(text.RecordedAt, recordedBounds, color, size: 11);
             }
 
             Ui.EndGroup();
@@ -1044,28 +1097,46 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
     }
 
     // Rows and tiles are keyed by the stream or VOD they show, so UI Automation follows the item after a refresh or sort.
-    private static string RowKey(LivestreamModel stream) => $"row:{stream.UniqueStreamKey}";
-
-    private string TileKey(int index) =>
-        state.Page == MonitorPage.TopStreams ? $"tile:{state.Rows[index].UniqueStreamKey}" : $"tile:{state.Vods[index].Url}";
-
-    private static string VodLength(VodDetails vod) => vod.IsUpcoming ? "Upcoming" : vod.Length.ToTotalHoursText();
-
-    private static string RecordedDate(VodDetails vod) => vod.RecordedAt.ToString("MMM dd, yyyy", RecordedDateCulture);
-
-    private static string TopStreamStatus(LivestreamModel stream)
+    private ItemText RowText(LivestreamModel stream)
     {
-        var language = string.IsNullOrEmpty(stream.BroadcasterLanguage) ? null : "Broadcast language: " + stream.BroadcasterLanguage;
-        return ItemStatus(stream.Description, stream.Game, stream.Viewers.ToString(CultureInfo.CurrentCulture) + " viewers", language);
+        if (rowTexts.TryGetValue(stream, out var text)) return text;
+
+        text = new ItemText($"row:{stream.UniqueStreamKey}", ItemAction(MonitorPage.Followed, stream));
+        rowTexts.Add(stream, text);
+        return text;
     }
 
-    private static string VodStatus(VodDetails vod)
+    private ItemText TileText(int index)
     {
-        var length = VodLength(vod);
-        var recordedAt = RecordedDate(vod);
+        if (state.Page != MonitorPage.TopStreams)
+        {
+            var vod = state.Vods[index];
+            if (vodTexts.TryGetValue(vod, out var vodText)) return vodText;
 
-        return ItemStatus(vod.Description, length, recordedAt);
+            vodText = ItemText.ForVod($"tile:{vod.Url}", ItemAction(vod), vod);
+            vodTexts.Add(vod, vodText);
+            return vodText;
+        }
+
+        var stream = state.Rows[index];
+        if (topStreamTexts.TryGetValue(stream, out var text)) return text;
+
+        var act = ItemAction(MonitorPage.TopStreams, stream);
+        text = new ItemText($"tile:{stream.UniqueStreamKey}", act) { ToggleFollow = ToggleFollowAction(stream) };
+        topStreamTexts.Add(stream, text);
+        return text;
     }
+
+    // The action runs later, after any page switch or refresh that arrived first, so the page is checked and the tile's stream is
+    // found again. Only Top Streams tiles toggle following.
+    private Action ToggleFollowAction(LivestreamModel stream) => () =>
+    {
+        var index = state.Page == MonitorPage.TopStreams ? state.Rows.IndexOf(stream) : -1;
+        if (index < 0) return;
+
+        state.SelectedIndex = index;
+        _ = ToggleFollow();
+    };
 
     // The non-empty parts of a row's or tile's status, which UI Automation reads after its name.
     private static string ItemStatus(params ReadOnlySpan<string?> parts)
@@ -1081,9 +1152,6 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
 
         return status.ToString();
     }
-
-    // YouTube's uploads endpoint accepts at most 50 results per request.
-    private static ReadOnlySpan<int> PageSizes => [15, 30, 50];
 
     private void DrawFooter(SizeF size)
     {
@@ -1124,19 +1192,15 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         }
 
         Ui.Text(ItemsLabel, itemsLabelBounds, size: ItemsLabelSize, alignment: TextAlign.Trailing);
+        var pageSizeIndex = Array.IndexOf(PageSizes, state.PageSize);
         Ui.Combo(
             "page.size",
             "Items per page",
-            state.PageSize.ToString(CultureInfo.InvariantCulture),
+            pageSizeIndex >= 0 ? PageSizeLabels[pageSizeIndex] : state.PageSize.ToString(CultureInfo.InvariantCulture),
             PageSizeLabels,
-            PageSizes.IndexOf(state.PageSize),
+            pageSizeIndex,
             pageSizeBounds,
-            index =>
-            {
-                state.PageSize = PageSizes[index];
-                state.PageNumber = 0;
-                _ = Query();
-            },
+            PageSizeChanged,
             !state.Busy
         );
 
@@ -1147,7 +1211,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         const float PageChevronSize = 18;
         const float PreviousPageSlotGap = 5;
         const float NextPageSlotGap = 8;
-        var page = "Page " + (state.PageNumber + 1);
+        var page = pageLabels[state.PageNumber];
         var pageWidth = Math.Min(PageLabelSlotWidth, MathF.Ceiling(MeasureWidth(page, PageLabelFontSize)));
         var labelInset = (PageLabelSlotWidth - pageWidth) / 2;
         var pageBounds = new RectangleF(x: size.Width - PageLabelOffset + labelInset, y: y, width: pageWidth, height: FooterHeight);
@@ -1160,7 +1224,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "page.previous",
             "‹",
             previousBounds,
-            () => ChangePage(-1),
+            ShowPreviousPage,
             state is { Busy: false, PageNumber: > 0 },
             size: PageChevronSize,
             name: "Previous page",
@@ -1171,13 +1235,27 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             "page.next",
             "›",
             nextBounds,
-            () => ChangePage(1),
+            ShowNextPage,
             state is { Busy: false, HasNextPage: true },
             size: PageChevronSize,
             name: "Next page",
             flat: true
         );
     }
+
+    private Action<int> PageSizeChanged => field ??= index =>
+    {
+        state.PageSize = PageSizes[index];
+        state.PageNumber = 0;
+        _ = Query();
+    };
+
+    private Action ShowPreviousPage => field ??= () => ChangePage(-1);
+    private Action ShowNextPage => field ??= () => ChangePage(1);
+    private IndexedValues<Action> SortActions => field ??= new(column => () => Sort(column));
+    private Action FocusFollowedList => field ??= () => FocusContentList(MonitorPage.Followed);
+    private Action FocusTopStreamsList => field ??= () => FocusContentList(MonitorPage.TopStreams);
+    private Action FocusVodList => field ??= () => FocusContentList(MonitorPage.Vods);
 
     private void ToggleSettings()
     {
@@ -1312,7 +1390,7 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
             choices: choices.Names,
             selectedIndex: index,
             bounds,
-            changed: selectedIndex => SelectProvider(choices.Clients[selectedIndex]),
+            changed: choices.Choose,
             enabled: !state.Busy
         );
     }
@@ -2516,10 +2594,13 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
         }
     }
 
-    private sealed class ProviderChoices(IApiClient[] clients)
+    private sealed class ProviderChoices(IApiClient[] clients, Action<IApiClient> select)
     {
         public IApiClient[] Clients { get; } = clients;
         public string[] Names { get; } = clients.Select(api => PlatformNames.GetDisplayName(api.ApiName)).ToArray();
+
+        /// <summary>Selects the provider at a choice index.</summary>
+        public Action<int> Choose => field ??= index => select(Clients[index]);
 
         public int SelectedIndex { get; private set; }
         public IApiClient Selected => Clients[SelectedIndex];
@@ -2528,6 +2609,111 @@ internal sealed partial class MonitorWindow : CanvasWindow, INotificationHandler
     }
 
     private readonly record struct PageRequest(MonitorPage Page, IApiClient Provider, string VodChannel);
+
+    /// <summary>
+    /// The key, actions and text of a row or tile for the stream or VOD it shows, and its automation item. Each is made again
+    /// only when what it shows changes, so drawing an unchanged page allocates nothing.
+    /// </summary>
+    private sealed class ItemText(string key, Action<ItemRequest> act)
+    {
+        private long viewers = -1;
+        private string viewerCount = "";
+        private bool live;
+        private string? description;
+        private string? game;
+        private string? uptime;
+        private string? language;
+        private string status = "";
+        private AutomationItem? item;
+
+        public string Key { get; } = key;
+
+        /// <summary>A Top Streams tile's follow toggle; null for other items.</summary>
+        public Action? ToggleFollow { get; init; }
+
+        /// <summary>The viewer count, as a followed row shows it.</summary>
+        public string Viewers { get; private set; } = "";
+
+        /// <summary>The viewer count, as a Top Streams tile shows it.</summary>
+        public string ViewersLabel { get; private set; } = "";
+
+        /// <summary>The broadcast language, as a Top Streams tile's flag tooltip shows it.</summary>
+        public string LanguageLabel { get; private set; } = "";
+
+        /// <summary>A VOD's length and recording date.</summary>
+        public string Length { get; private init; } = "";
+
+        public string RecordedAt { get; private init; } = "";
+
+        public static ItemText ForVod(string key, Action<ItemRequest> act, VodDetails vod)
+        {
+            var length = vod.IsUpcoming ? "Upcoming" : vod.Length.ToTotalHoursText();
+            var recordedAt = vod.RecordedAt.ToString("MMM dd, yyyy", RecordedDateCulture);
+            return new ItemText(key, act)
+            {
+                Length = length,
+                RecordedAt = recordedAt,
+                status = ItemStatus(vod.Description, length, recordedAt),
+            };
+        }
+
+        public AutomationItem FollowedRow(
+            LivestreamModel stream,
+            string displayedUptime,
+            int position,
+            int count)
+        {
+            var changed = UpdateViewers(stream.Viewers);
+            if (changed || stream.Live != live || stream.Description != description || stream.Game != game || displayedUptime != uptime)
+            {
+                live = stream.Live;
+                description = stream.Description;
+                game = stream.Game;
+                uptime = displayedUptime;
+                var liveState = live ? "Live" : "Offline";
+                status = ItemStatus(liveState, description, game, viewerCount, uptime);
+            }
+
+            return Item(position, count);
+        }
+
+        public AutomationItem TopStreamTile(LivestreamModel stream, int position, int count)
+        {
+            var changed = UpdateViewers(stream.Viewers);
+            if (changed || stream.Description != description || stream.Game != game || stream.BroadcasterLanguage != language)
+            {
+                description = stream.Description;
+                game = stream.Game;
+                language = stream.BroadcasterLanguage;
+                LanguageLabel = "Broadcast Language: " + language;
+                var spokenLanguage = string.IsNullOrEmpty(language) ? null : "Broadcast language: " + language;
+                status = ItemStatus(description, game, viewerCount, spokenLanguage);
+            }
+
+            return Item(position, count);
+        }
+
+        public AutomationItem VodTile(int position, int count) => Item(position, count);
+
+        private bool UpdateViewers(long count)
+        {
+            if (count == viewers) return false;
+
+            viewers = count;
+            Viewers = count.ToString(CultureInfo.CurrentCulture);
+            viewerCount = Viewers + " viewers";
+            ViewersLabel = "Viewers: " + Viewers;
+            return true;
+        }
+
+        private AutomationItem Item(int position, int count)
+        {
+            if (item is not { } current || current.Position != position || current.Count != count || !ReferenceEquals(current.Status, status))
+                item = new AutomationItem(Position: position, Count: count, Status: status, Act: act);
+
+            return item;
+        }
+    }
 
     internal readonly record struct TileLayout(
         int Columns,

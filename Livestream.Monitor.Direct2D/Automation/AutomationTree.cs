@@ -1,5 +1,4 @@
 using System.Drawing;
-using System.Runtime.InteropServices;
 
 namespace Livestream.Monitor.Direct2D.Automation;
 
@@ -61,7 +60,7 @@ internal enum AutomationStates
 /// The control's own providers supply what the element leaves out, e.g. the Text pattern.
 /// </param>
 /// <param name="Controls">The key of the element this one controls, such as a text input's open suggestion list, or null.</param>
-internal sealed record AutomationNode(
+internal readonly record struct AutomationNode(
     string Key,
     string AutomationId,
     AutomationRole Role,
@@ -111,23 +110,30 @@ internal sealed class AutomationTree
 {
     public static readonly AutomationTree Empty = new([]);
     private readonly AutomationNode[] nodes;
-    private readonly Dictionary<string, int> indices = [];
-    private readonly List<int>?[] children;
-    private readonly List<int> topLevel = [];
+    private readonly Dictionary<string, int> indices;
+
+    // Node indices grouped by parent in node order, the top-level nodes first; the children of the node at index p end
+    // at childEnds[p + 1] and those of the top level at childEnds[0].
+    private readonly int[] childIndices;
+    private readonly int[] childEnds;
 
     public AutomationTree(AutomationNode[] nodes)
     {
         this.nodes = nodes;
-        children = new List<int>[nodes.Length];
+        indices = new Dictionary<string, int>(nodes.Length);
+        childIndices = new int[nodes.Length];
+        childEnds = new int[nodes.Length + 2];
 
+        // Counts each parent's children one entry after its own, so the running sum gives where each parent's children
+        // start; placing each child then advances its parent's entry to where its children end.
         for (var i = 0; i < nodes.Length; i++)
         {
             indices.TryAdd(nodes[i].Key, i);
-            var parent = nodes[i].Parent;
-
-            if (parent < 0) topLevel.Add(i);
-            else (children[parent] ??= []).Add(i);
+            childEnds[nodes[i].Parent + 2]++;
         }
+
+        for (var i = 1; i < childEnds.Length; i++) childEnds[i] += childEnds[i - 1];
+        for (var i = 0; i < nodes.Length; i++) childIndices[childEnds[nodes[i].Parent + 1]++] = i;
     }
 
     public IReadOnlyList<AutomationNode> Nodes => nodes;
@@ -135,8 +141,11 @@ internal sealed class AutomationTree
     public AutomationNode? Find(string key) => indices.TryGetValue(key, out var index) ? nodes[index] : null;
 
     /// <summary>The indices of the children of the node at <paramref name="parent"/>, or of the top-level nodes when it is -1.</summary>
-    public ReadOnlySpan<int> ChildrenOf(int parent) =>
-        CollectionsMarshal.AsSpan(parent < 0 ? topLevel : children[parent]);
+    public ReadOnlySpan<int> ChildrenOf(int parent)
+    {
+        var start = parent < 0 ? 0 : childEnds[parent];
+        return childIndices.AsSpan(start..childEnds[parent + 1]);
+    }
 
     public int IndexOf(string key) => indices.GetValueOrDefault(key, -1);
 

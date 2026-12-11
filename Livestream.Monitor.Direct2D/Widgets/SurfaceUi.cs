@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 using Livestream.Monitor.Direct2D.Automation;
 using Livestream.Monitor.Direct2D.Native;
 using Livestream.Monitor.Direct2D.Rendering;
@@ -50,10 +51,23 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     // as last drawn.
     private readonly Dictionary<string, (string Button, string Menu)> inputDropDowns = [];
     private readonly List<ToolTipRegion> toolTips = [];
+
+    // Each widget's state and actions, kept across frames by id, so drawing an unchanged frame creates no delegates.
+    private readonly Dictionary<string, WidgetState> widgetStates = [];
     private readonly List<AutomationNode> automation = [];
+
+    // The last drawn frame's elements, for lookups on the UI thread between frames.
+    private readonly List<AutomationNode> drawnAutomation = [];
     private readonly Dictionary<string, int> automationKeys = [];
     private readonly Stack<int> automationGroups = new();
+
+    // The keys of this and the previous frame's elements by position, so an unchanged frame builds no key strings.
+    private List<NodeKey> nodeKeys = [];
+    private List<NodeKey> previousNodeKeys = [];
     private AutomationTree automationTree = AutomationTree.Empty;
+
+    // Each published tree is a new snapshot, so frames publish none until a UI Automation client first asks for the tree.
+    private volatile bool publishesAutomation;
     private string? hovered;
     private string? pressed;
     private string? focused;
@@ -66,6 +80,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     private PointF pointer;
     private bool overlay;
     private bool modal;
+    private bool drawingUnderDialog;
     private int focusScopeStart;
     private int focusScopeEnd;
 
@@ -91,9 +106,35 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     /// <summary>True while an open context menu, or the focused combo box's open list, moves its highlight with Tab.</summary>
     public bool MenuTakesTab => menu is { IsList: false } || menu is { IsComboBox: true } && menu.Id == focused && !HasFocusedInput;
 
-    /// <summary>The automation tree of the last drawn frame; read by UI Automation from its own threads.</summary>
-    public AutomationTree Automation => Volatile.Read(ref automationTree);
-    public bool HasFocusedInput => inputs.Values.Any(input => Win32.GetFocus() == input.Handle);
+    /// <summary>
+    /// The automation tree of the last drawn frame; read by UI Automation from its own threads. The first read must be on the
+    /// UI thread, and from then on every changed frame publishes a new tree.
+    /// </summary>
+    public AutomationTree Automation
+    {
+        get
+        {
+            if (!publishesAutomation) StartPublishingAutomation();
+
+            return Volatile.Read(ref automationTree);
+        }
+    }
+
+    /// <summary>The last drawn frame's elements, read on the UI thread without publishing a tree.</summary>
+    internal IReadOnlyList<AutomationNode> DrawnAutomation => drawnAutomation;
+
+    public bool HasFocusedInput
+    {
+        get
+        {
+            var focus = Win32.GetFocus();
+            foreach (var input in inputs.Values)
+                if (input.Handle == focus)
+                    return true;
+
+            return false;
+        }
+    }
 
     /// <summary>
     /// The id that <see cref="Focus"/> restores: the focused text input, or the widget last focused while the window holds
@@ -123,22 +164,29 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     /// <summary>The tallest a combo box or drop-down list may be; the default is a third of the primary screen height.</summary>
     public float ListMaximumHeight { get; set; } = float.MaxValue;
 
-    public void Begin(ThemePalette palette, RectangleF bounds, RectangleF? coveredArea = null)
+    public void Begin(
+        ThemePalette palette,
+        RectangleF bounds,
+        RectangleF? coveredArea = null,
+        bool underDialog = false)
     {
         Palette = palette;
         viewport = bounds;
         occlusion = coveredArea;
         overlay = false;
         modal = false;
+        drawingUnderDialog = underDialog;
         focusScopeStart = -1;
         focusScopeEnd = -1;
         clip = null;
+        (previousNodeKeys, nodeKeys) = (nodeKeys, previousNodeKeys);
         ClearFrame();
         owner.ApplyControlTheme(palette);
         if (menu != null) LayoutMenu(menu);
     }
 
-    public void Overlay() => overlay = true;
+    // Nothing beneath a modal dialog can be used or read, so an overlay drawn there records nothing until the dialog starts.
+    public void Overlay() => overlay = !drawingUnderDialog;
 
     /// <summary>
     /// Starts the widgets that Tab cycles among, which is how a modal pane keeps the focus inside it. A modal dialog drawn
@@ -150,6 +198,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
 
     public void ModalOverlay()
     {
+        drawingUnderDialog = false;
         overlay = true;
         modal = true;
         menu = null;
@@ -164,6 +213,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         automation.Clear();
         automationKeys.Clear();
         automationGroups.Clear();
+        nodeKeys.Clear();
         inputDropDowns.Clear();
         foreach (var input in inputs.Values) input.Visible = false;
     }
@@ -190,13 +240,18 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             owner.PlaceInput(input.Handle, inner, ShowsNativeInput(input), input.Enabled);
         }
 
-        Volatile.Write(ref automationTree, new AutomationTree(automation.ToArray()));
+        if (!CollectionsMarshal.AsSpan(automation).SequenceEqual(CollectionsMarshal.AsSpan(drawnAutomation)))
+        {
+            drawnAutomation.Clear();
+            drawnAutomation.AddRange(CollectionsMarshal.AsSpan(automation));
+            if (publishesAutomation) Volatile.Write(ref automationTree, new AutomationTree(drawnAutomation.ToArray()));
+        }
 
         // A deferred focus waits for a frame that lays its input out; a frame does not lay out an input that is under another
         // dialog. A later focus change, e.g. a click, Tab or that dialog's own focus, replaces the deferred one.
         if (deferredInputFocus is { } deferred && deferred != focused) deferredInputFocus = null;
 
-        if (deferredInputFocus is { } pending && Automation.IndexOf(pending) >= 0)
+        if (deferredInputFocus is { } pending && IndexOfNode(drawnAutomation, pending) >= 0)
         {
             deferredInputFocus = null;
             FocusNativeInput(pending, inputs[pending]);
@@ -573,18 +628,21 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             Label(status, statusBounds, statusColor, size: LabelSize, weight: FontWeight.Bold);
         }
 
+        var state = State(id);
+        state.Value = expanded;
+        state.Set = setExpanded;
         DrawFocus(id, bounds);
-        Add(id, bounds, action: () => setExpanded(!expanded), enabled: true);
+        Add(id, bounds, state.Toggle, enabled: true);
         var states = WidgetStates(id, enabled: true) | AutomationStates.Expandable;
         if (expanded) states |= AutomationStates.Expanded;
         AddNode(
             id,
             AutomationRole.Button,
-            status == null ? text : $"{text} {status}",
+            status == null ? text : state.Describe(text, status),
             bounds,
             states,
-            activate: () => SetIfAvailable(id, setExpanded, value: true),
-            collapse: () => SetIfAvailable(id, setExpanded, value: false));
+            activate: state.Expand,
+            collapse: state.Collapse);
     }
 
     /// <summary>
@@ -672,7 +730,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             bounds,
             states,
             toolTip,
-            activate: () => InvokeWidget(id));
+            activate: State(id).Invoke);
     }
 
     public void PanelAction(
@@ -711,7 +769,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         DrawFocus(id, bounds);
         Add(id, bounds, action, enabled: true);
         var states = WidgetStates(id, enabled: true);
-        AddNode(id, AutomationRole.Button, name, bounds, states, activate: () => InvokeWidget(id));
+        AddNode(id, AutomationRole.Button, name, bounds, states, activate: State(id).Invoke);
     }
 
     public void AddAutomationButton(
@@ -722,7 +780,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         bool enabled)
     {
         var states = WidgetStates(id, enabled) | AutomationStates.Unfocusable;
-        var index = AddNode(id, AutomationRole.Button, name, bounds, states, activate: () => InvokeWidget(id));
+        var index = AddNode(id, AutomationRole.Button, name, bounds, states, activate: State(id).Invoke);
 
         // The owner handles pointer interaction for this button.
         if (enabled && index >= 0) widgets.Add(new Widget(Id: id, Bounds: RectangleF.Empty, Action: action, Focusable: false, RadioGroup: null));
@@ -767,11 +825,14 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
 
         var textBounds = bounds with { X = bounds.X + 19, Width = bounds.Width - 19 };
         Label(text, textBounds, enabled ? Palette.Text : Palette.ChoiceDisabledText);
+        var state = State(id);
+        state.Value = value;
+        state.Set = changed;
         if (enabled) DrawFocus(id, bounds);
-        Add(id, bounds, action: () => changed(!value), enabled);
+        Add(id, bounds, state.Toggle, enabled);
         if (enabled) ToolTip(id, bounds, toolTip);
         var states = WidgetStates(id, enabled) | (value ? AutomationStates.Checked : AutomationStates.None);
-        AddNode(id, AutomationRole.CheckBox, text, bounds, states, toolTip, activate: () => InvokeWidget(id));
+        AddNode(id, AutomationRole.CheckBox, text, bounds, states, toolTip, activate: state.Invoke);
     }
 
     public void Radio(
@@ -816,10 +877,12 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
 
         var textBounds = bounds with { X = bounds.X + Diameter + 7, Width = bounds.Width - Diameter - 7 };
         Label(text, textBounds, enabled ? Palette.Text : Palette.ChoiceDisabledText);
+        var state = State(id);
+        state.Set = changed;
         if (enabled) DrawFocus(id, bounds);
-        Add(id, bounds, action: () => changed(true), enabled, radioGroup: group);
+        Add(id, bounds, state.Select, enabled, radioGroup: group);
         var states = WidgetStates(id, enabled) | (value ? AutomationStates.Selected : AutomationStates.None);
-        AddNode(id, AutomationRole.RadioButton, text, bounds, states, activate: () => InvokeWidget(id));
+        AddNode(id, AutomationRole.RadioButton, text, bounds, states, activate: state.Invoke);
     }
 
     /// <summary>
@@ -863,6 +926,12 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         if (enabled) DrawFocus(id, bounds);
         var expanded = menu?.Id == id ? AutomationStates.Expanded : AutomationStates.None;
         var value = selectedIndex >= 0 && selectedIndex < choices.Count ? choices[selectedIndex] : text;
+        var state = State(id);
+        state.Choices = choices;
+        state.SelectedIndex = selectedIndex;
+        state.Choose = changed;
+        state.Bounds = bounds;
+        state.KeepOpen = keepOpen;
         AddNode(
             id,
             AutomationRole.ComboBox,
@@ -870,41 +939,32 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             bounds,
             WidgetStates(id, enabled) | expanded,
             value: value,
-            activate: () => OpenMenu(id),
-            collapse: () => CloseMenu(id));
-        Add(
-            id,
-            bounds,
-            () =>
-            {
-                if (menu?.Id == id)
-                {
-                    menu = null;
-                    return;
-                }
+            activate: state.Open,
+            collapse: state.Close);
+        Add(id, bounds, state.ToggleList, enabled, step: state.Step);
+    }
 
-                var items = ToMenuChoices(choices);
-                menu = new MenuState(
-                    id: id,
-                    anchor: bounds,
-                    choices: items,
-                    selected: selectedIndex,
-                    changed: changed,
-                    keepOpen: keepOpen,
-                    kind: MenuKind.ComboBox,
-                    style: ListMenuStyle,
-                    width: MenuWidth(ListMenuStyle, items, bounds.Width)
-                );
-            },
-            enabled,
-            step: StepChoice
-        );
-
-        void StepChoice(int direction)
+    // Opens a combo box's list as last drawn, or closes it when open.
+    private void ToggleComboList(WidgetState comboBox)
+    {
+        if (menu?.Id == comboBox.Id)
         {
-            var next = Math.Clamp(selectedIndex + direction, 0, choices.Count - 1);
-            if (next != selectedIndex) changed(next);
+            menu = null;
+            return;
         }
+
+        var items = ToMenuChoices(comboBox.Choices);
+        menu = new MenuState(
+            id: comboBox.Id,
+            anchor: comboBox.Bounds,
+            choices: items,
+            selected: comboBox.SelectedIndex,
+            changed: comboBox.Choose!,
+            keepOpen: comboBox.KeepOpen,
+            kind: MenuKind.ComboBox,
+            style: ListMenuStyle,
+            width: MenuWidth(ListMenuStyle, items, comboBox.Bounds.Width)
+        );
     }
 
     /// <summary>Shows the text as a tooltip while the pointer rests on the bounds; empty text shows none.</summary>
@@ -929,7 +989,9 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             if (choice is { Enabled: false, ShowToolTipWhenDisabled: false } || string.IsNullOrEmpty(text)) return null;
 
             var row = MenuRow(menu, index - menu.Offset);
-            return new ToolTipRegion($"menu.{menu.Id}.{index}", row, text);
+            var toolTipIds = menu.ToolTipIds ??= new string?[menu.Choices.Count];
+            var id = toolTipIds[index] ??= $"menu.{menu.Id}.{index}";
+            return new ToolTipRegion(id, row, text);
         }
 
         for (var i = toolTips.Count - 1; i >= 0; i--)
@@ -971,6 +1033,8 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         // A trailing area stays inside the box's frame but outside its text: an editable combo box's arrow goes there.
         var textBounds = bounds with { Width = bounds.Width - trailing };
         var input = GetInput(id);
+        var state = State(id);
+        state.Input = input;
         var showsClear = clear && input.Value.Length != 0;
         input.Changed = changed;
         input.Enter = enter;
@@ -983,7 +1047,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         input.ShowPlaceholder = input.Value.Length == 0 && placeholder.Length != 0 && !hasFocus;
 
         // Focusing a clipped input would show its native control outside the clip.
-        Add(id, textBounds, action: () => FocusInput(id, input), enabled: enabled && input.Visible);
+        Add(id, textBounds, state.FocusInput, enabled: enabled && input.Visible);
         if (enabled) ToolTip(id, bounds, toolTip);
         var helpText = toolTip ?? (placeholder.Length != 0 ? placeholder : null);
 
@@ -999,8 +1063,8 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             WidgetStates(id, enabled) | inputFocus,
             helpText,
             input.Value,
-            activate: () => InvokeWidget(id),
-            setText: text => SetValue(id, text),
+            activate: state.Invoke,
+            setText: state.SetText,
             window: ShowsNativeInput(input) ? input.Handle : 0);
 
         Fill(bounds, enabled ? Palette.Input : Palette.InputDisabled);
@@ -1024,9 +1088,8 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             const float ClearStroke = 2;
             var clearBounds = textBounds with { X = textBounds.Right - ClearWidth, Width = ClearWidth };
             Cross(clearBounds, ClearIconSize, ClearStroke, enabled ? Palette.MutedText : Palette.InputDisabledText);
-            var clearId = id + ".clear";
-            Add(clearId, clearBounds, action: () => SetValue(id, ""), enabled);
-            AddNode(clearId, AutomationRole.Button, name: "Clear", clearBounds, activate: () => InvokeWidget(clearId));
+            Add(state.ClearId, clearBounds, state.Clear, enabled);
+            AddNode(state.ClearId, AutomationRole.Button, name: "Clear", clearBounds, activate: state.InvokeClear);
         }
 
         // Draw the value underneath so it stays visible while the native control is hidden or not yet shown.
@@ -1121,11 +1184,11 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         }
 
         var widget = HitAt(position);
-        var activate = widget != null && widget.Id == pressed;
+        var activate = widget is { } hit && hit.Id == pressed;
         pressed = null;
         if (!activate) return false;
 
-        widget!.Action();
+        widget!.Value.Action();
         return true;
     }
 
@@ -1134,7 +1197,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         // An open menu keeps the arrow keys from reaching a focused radio button.
         if (!HasFocusedInput && focused != null && menu == null &&
             key is (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down) &&
-            widgets.Find(widget => widget.Id == focused) is { RadioGroup: { } group } selected)
+            FindWidget(focused) is { RadioGroup: { } group } selected)
         {
             var options = widgets.Where(widget => widget.RadioGroup == group).ToArray();
             var index = Array.IndexOf(options, selected);
@@ -1236,7 +1299,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         // An open menu keeps Space from reaching the focused widget. A combo box ignores Space.
         if (key is VirtualKey.Enter or VirtualKey.Space && focused != null && menu == null)
         {
-            var widget = widgets.Find(value => value.Id == focused);
+            var widget = FindWidget(focused);
             if (widget is { FocusOnly: true } || key == VirtualKey.Space && widget is { Step: not null }) return false;
 
             widget?.Action();
@@ -1318,7 +1381,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     // menu closes first.
     private void InvokeWidget(string id)
     {
-        if (widgets.Find(candidate => candidate.Id == id) is not { } widget) return;
+        if (FindWidget(id) is not { } widget) return;
 
         if (menu?.Id != id) menu = null;
         widget.Action();
@@ -1327,7 +1390,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     // Sets a widget's state as automation asks, when it is still drawn and uncovered; repeating it changes nothing.
     private void SetIfAvailable(string id, Action<bool> set, bool value)
     {
-        if (widgets.Exists(widget => widget.Id == id)) set(value);
+        if (FindWidget(id).HasValue) set(value);
     }
 
     // Chooses an enabled menu item; a menu that does not stay open closes first. Choosing a combo box's current value
@@ -1407,12 +1470,21 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         if (visible.Width <= 0 || visible.Height <= 0) return -1;
 
         // Elements without an id, such as text, are keyed by their group and role in drawing order, so text that
-        // changes, such as a viewer count, keeps its key and runtime id.
+        // changes, such as a viewer count, keeps its key and runtime id. A key made from the same parts as the previous
+        // frame's key at this position is reused.
         var scope = parent < 0 ? "" : automation[parent].Key;
-        var baseKey = contentKey ?? (automationId.Length != 0 ? automationId : $"{scope}/{role}");
+        var source = contentKey ?? (automationId.Length != 0 ? automationId : null);
+        var hasPrevious = nodeKeys.Count < previousNodeKeys.Count;
+        var previous = hasPrevious ? previousNodeKeys[nodeKeys.Count] : default;
+        var reusesScope = hasPrevious && previous.Source == null && previous.Role == role && previous.Scope == scope;
+        var baseKey = source ?? (reusesScope ? previous.BaseKey : $"{scope}/{role}");
         var occurrence = automationKeys.GetValueOrDefault(baseKey);
         automationKeys[baseKey] = occurrence + 1;
-        var key = occurrence == 0 ? baseKey : $"{baseKey}#{occurrence}";
+        var key = occurrence == 0 ? baseKey
+            : hasPrevious && previous.Occurrence == occurrence && previous.BaseKey == baseKey ? previous.Key
+            : $"{baseKey}#{occurrence}";
+
+        nodeKeys.Add(new NodeKey(Source: source, Scope: scope, Role: role, BaseKey: baseKey, Occurrence: occurrence, Key: key));
 
         var node = new AutomationNode(
             Key: key,
@@ -1456,8 +1528,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             if (input.Handle != focus) continue;
             if (!inputDropDowns.TryGetValue(id, out var dropDown)) return false;
 
-            var button = widgets.Find(widget => widget.Id == dropDown.Button);
-            return ToggleList(dropDown.Menu, button);
+            return ToggleList(dropDown.Menu, FindWidget(dropDown.Button));
         }
 
         if (focus != owner.Handle || FocusedWidget() is not { Step: not null } comboBox) return false;
@@ -1476,9 +1547,9 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
                 return true;
             }
 
-            if (menu != null || opener == null) return false;
+            if (menu != null || opener is not { } widget) return false;
 
-            opener.Action();
+            widget.Action();
             return true;
         }
     }
@@ -1498,9 +1569,10 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         {
             if (!allowImplicitFocus || HasFocusedWidget) return false;
 
-            var tree = Automation;
-            var selected = tree.Find(sourceKey)?.Value;
-            if (selected == null || tree.Find(selected)?.Item == null) return false;
+            var source = IndexOfNode(drawnAutomation, sourceKey);
+            var selected = source < 0 ? null : drawnAutomation[source].Value;
+            var item = selected == null ? -1 : IndexOfNode(drawnAutomation, selected);
+            if (item < 0 || drawnAutomation[item].Item == null) return false;
         }
 
         focused = destinationKey;
@@ -1512,16 +1584,23 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     {
         if (focused == null || FocusedWidget() != null) return true;
 
-        var index = automation.FindIndex(node => node.Key == preferred && !node.Has(AutomationStates.Disabled));
-        if (index < 0) index = automation.FindIndex(node => node.Key == alternate);
+        // Searched by loops, since lambdas capturing the keys would allocate every frame until focus is restored.
+        var index = IndexOfNode(automation, preferred);
+        if (index >= 0 && automation[index].Has(AutomationStates.Disabled)) index = -1;
+        if (index < 0) index = IndexOfNode(automation, alternate);
         if (index < 0) return false;
 
         var node = automation[index];
         var focusIndex = index;
         if (node is { Role: AutomationRole.List, Value: { } selection })
         {
-            var selected = automation.FindIndex(index + 1, item => item.Key == selection && item.Parent == index);
-            if (selected >= 0) focusIndex = selected;
+            for (var i = index + 1; i < automation.Count; i++)
+            {
+                if (automation[i].Key != selection || automation[i].Parent != index) continue;
+
+                focusIndex = i;
+                break;
+            }
         }
 
         if (IsWindowActive) MoveFocus(node.Key);
@@ -1580,7 +1659,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
             bounds,
             WidgetStates(id, enabled),
             toolTip,
-            activate: () => InvokeWidget(id));
+            activate: State(id).Invoke);
     }
 
     /// <summary>
@@ -1692,10 +1771,11 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         return Math.Max(minimumWidth, naturalWidth);
     }
 
-    private TextInput GetInput(string id)
-    {
-        if (inputs.TryGetValue(id, out var existing)) return existing;
+    private TextInput GetInput(string id) => inputs.TryGetValue(id, out var input) ? input : CreateInput(id);
 
+    // Kept apart from GetInput, whose every call would otherwise create the closure that these handlers share.
+    private TextInput CreateInput(string id)
+    {
         var input = new TextInput();
         input.Handle = owner.CreateTextInput(Changed, GotFocus, () => input.LostFocus?.Invoke());
 
@@ -1719,12 +1799,12 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     }
 
     // SetFocus announces the native control at once, so the input's element must first be hosted on the control, which
-    // needs the element in the published tree. If the last frame left the input out, e.g. because it was under a dialog
+    // needs the element in the last drawn frame. If the last frame left the input out, e.g. because it was under a dialog
     // that just closed, the input takes the native focus once a frame lays it out, unless the focus has moved on by then.
     // Until then the window holds the keyboard focus, so a closed dialog's own input cannot keep it.
     private void FocusInput(string id, TextInput input)
     {
-        if (Automation.IndexOf(id) >= 0)
+        if (IndexOfNode(drawnAutomation, id) >= 0)
         {
             FocusNativeInput(id, input);
         }
@@ -1749,13 +1829,11 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     // without the element's name.
     private void HostInputElement(string id, TextInput input)
     {
-        var tree = Automation;
-        var index = tree.IndexOf(id);
-        if (index < 0 || tree.Nodes[index].Window != 0 || !CanShowNativeInput(input)) return;
+        var index = IndexOfNode(drawnAutomation, id);
+        if (index < 0 || drawnAutomation[index].Window != 0 || !CanShowNativeInput(input)) return;
 
-        var nodes = tree.Nodes.ToArray();
-        nodes[index] = nodes[index] with { Window = input.Handle };
-        Volatile.Write(ref automationTree, new AutomationTree(nodes));
+        drawnAutomation[index] = drawnAutomation[index] with { Window = input.Handle };
+        if (publishesAutomation) Volatile.Write(ref automationTree, new AutomationTree(drawnAutomation.ToArray()));
     }
 
     private static RectangleF InputBounds(RectangleF bounds)
@@ -1783,7 +1861,27 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         if (hit is { Width: > 0, Height: > 0 }) widgets.Add(new Widget(id, hit, action, focusable, radioGroup, step));
     }
 
-    private Widget? FocusedWidget() => focused == null ? null : widgets.Find(widget => widget.Id == focused);
+    private Widget? FocusedWidget() => FindWidget(focused);
+
+    private Widget? FindWidget(string? id)
+    {
+        if (id == null) return null;
+
+        foreach (var widget in widgets)
+            if (widget.Id == id)
+                return widget;
+
+        return null;
+    }
+
+    private WidgetState State(string id)
+    {
+        if (widgetStates.TryGetValue(id, out var state)) return state;
+
+        state = new WidgetState(this, id);
+        widgetStates.Add(id, state);
+        return state;
+    }
 
     // A modal dialog drawn over the scope has its own tab stops.
     private bool HasFocusScope => !modal && focusScopeStart >= 0 && focusScopeEnd >= focusScopeStart;
@@ -1876,15 +1974,15 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         // A combo box's choices are its own children; a popup menu is an element of its own. A drop-down list of a text
         // input's suggestions is a list. Its highlighted choice is selected while the input keeps the focus, as in a XAML
         // AutoSuggestBox, so browsing it with the arrow keys raises selection events.
-        var selectedKey = active.Selected >= 0 ? ChoiceKey(active, active.Selected) : null;
-        var container = active.IsComboBox ? automation.FindIndex(node => node.Key == active.Id)
+        var selectedKey = active.Selected >= 0 ? active.ChoiceKey(active.Selected) : null;
+        var container = active.IsComboBox ? IndexOfNode(automation, active.Id)
             : active.IsList ? AddNode(active.Id, AutomationRole.List, active.Name, active.Bounds, value: selectedKey)
             : AddNode(active.Id, AutomationRole.Menu, active.Name, active.Bounds);
 
         // As Microsoft's auto-suggest guidance asks, the text input controls its suggestion list, so clients such as Narrator
         // follow the list's events while the input keeps the focus.
         // https://learn.microsoft.com/en-us/windows/apps/design/accessibility/accessible-text-requirements
-        var inputNode = active.Input is { } inputId ? automation.FindIndex(node => node.Key == inputId) : -1;
+        var inputNode = active.Input is { } inputId ? IndexOfNode(automation, inputId) : -1;
         if (inputNode >= 0) automation[inputNode] = automation[inputNode] with { Controls = automation[container].Key };
 
         automationGroups.Push(container);
@@ -1941,23 +2039,41 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         if (index == active.Selected && MenuHasFocus) states |= AutomationStates.Focused;
         var role = active.IsList ? AutomationRole.ListItem : AutomationRole.MenuItem;
 
+        var actions = active.ChoiceActions ??= new Action?[active.Choices.Count];
         AddNode(
-            ChoiceKey(active, index),
+            active.ChoiceKey(index),
             role,
             choice.Text,
             row,
             states,
             choice.ToolTip,
-            activate: ChooseIfOpen);
-
-        // The menu may have closed or been replaced by the time the action runs.
-        void ChooseIfOpen()
-        {
-            if (menu == active) Choose(active, index);
-        }
+            activate: actions[index] ??= ChooseIfOpen(active, index));
     }
 
-    private static string ChoiceKey(MenuState active, int index) => $"{active.Id}.choice.{index}";
+    // The menu may have closed or been replaced by the time the action runs.
+    private Action ChooseIfOpen(MenuState active, int index) => () =>
+    {
+        if (menu == active) Choose(active, index);
+    };
+
+    /// <summary>Publishes the last drawn frame's tree and every changed frame's after it; call on the UI thread.</summary>
+    public void StartPublishingAutomation()
+    {
+        if (publishesAutomation) return;
+
+        Volatile.Write(ref automationTree, new AutomationTree(drawnAutomation.ToArray()));
+        publishesAutomation = true;
+    }
+
+    // The index of the element with the key, or -1.
+    private static int IndexOfNode(List<AutomationNode> nodes, string key)
+    {
+        for (var i = 0; i < nodes.Count; i++)
+            if (nodes[i].Key == key)
+                return i;
+
+        return -1;
+    }
 
     private static void SelectMenuItemAt(MenuState active, PointF position)
     {
@@ -1996,7 +2112,7 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
     /// A widget; one that is not focusable leaves the focus where it was and is no tab stop. A focus-only widget takes focus
     /// without handling clicks or activation keys. A combo box steps to its next (1) or previous (-1) choice without opening.
     /// </summary>
-    private sealed record Widget(
+    private readonly record struct Widget(
         string Id,
         RectangleF Bounds,
         Action Action,
@@ -2005,7 +2121,73 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         Action<int>? Step = null,
         bool FocusOnly = false);
 
-    internal sealed record ToolTipRegion(string Id, RectangleF Bounds, string Text);
+    internal readonly record struct ToolTipRegion(string Id, RectangleF Bounds, string Text);
+
+    // An element's key and the parts it was made from: a content key or automation id as its source, or else its parent's
+    // key and its role, and the occurrence of that base key in the frame.
+    private readonly record struct NodeKey(
+        string? Source,
+        string Scope,
+        AutomationRole Role,
+        string BaseKey,
+        int Occurrence,
+        string Key);
+
+    // A widget's values as last drawn, and its actions, created once, which act on those values.
+    private sealed class WidgetState(SurfaceUi ui, string id)
+    {
+        public string Id { get; } = id;
+
+        // A check box's or expander's value, and the setter of a check box, radio button or expander.
+        public bool Value;
+        public Action<bool>? Set;
+
+        // A combo box's choices, as passed to its last drawing.
+        public IReadOnlyList<string> Choices = [];
+        public int SelectedIndex;
+        public Action<int>? Choose;
+        public RectangleF Bounds;
+        public bool KeepOpen;
+
+        public TextInput? Input;
+
+        public Action Invoke => field ??= () => ui.InvokeWidget(Id);
+        public Action Toggle => field ??= () => Set!(!Value);
+        public Action Select => field ??= () => Set!(true);
+        public Action Expand => field ??= () => ui.SetIfAvailable(Id, Set!, value: true);
+        public Action Collapse => field ??= () => ui.SetIfAvailable(Id, Set!, value: false);
+        public Action Open => field ??= () => ui.OpenMenu(Id);
+        public Action Close => field ??= () => ui.CloseMenu(Id);
+        public Action ToggleList => field ??= () => ui.ToggleComboList(this);
+        public Action<int> Step => field ??= StepChoice;
+        public Action FocusInput => field ??= () => ui.FocusInput(Id, Input!);
+        public Action<string> SetText => field ??= text => ui.SetValue(Id, text);
+        public string ClearId => field ??= Id + ".clear";
+        public Action Clear => field ??= () => ui.SetValue(Id, "");
+        public Action InvokeClear => field ??= () => ui.InvokeWidget(ClearId);
+
+        private string? describedText;
+        private string? describedStatus;
+        private string description = "";
+
+        /// <summary>The text followed by the status, made again only when either changes.</summary>
+        public string Describe(string text, string status)
+        {
+            if (text == describedText && status == describedStatus) return description;
+
+            describedText = text;
+            describedStatus = status;
+            description = $"{text} {status}";
+            return description;
+        }
+
+        // A closed combo box steps to the next or previous choice, stopping at either end.
+        private void StepChoice(int direction)
+        {
+            var next = Math.Clamp(SelectedIndex + direction, 0, Choices.Count - 1);
+            if (next != SelectedIndex) Choose!(next);
+        }
+    }
 
     /// <summary>A menu item: a disabled item is drawn muted and cannot be chosen.</summary>
     internal readonly record struct MenuChoice(
@@ -2096,5 +2278,16 @@ internal sealed class SurfaceUi(DesktopWindow owner, List<DrawCommand> commands)
         public bool Scrolls;
 
         public VerticalScrollBar Bar => field ??= new VerticalScrollBar(offset => Offset = offset);
+
+        // Each choice's automation key, activation and tooltip id, made once while the menu is open.
+        public Action?[]? ChoiceActions;
+        public string?[]? ToolTipIds;
+        private string?[]? choiceKeys;
+
+        public string ChoiceKey(int index)
+        {
+            var keys = choiceKeys ??= new string?[Choices.Count];
+            return keys[index] ??= $"{Id}.choice.{index}";
+        }
     }
 }

@@ -27,6 +27,9 @@ internal sealed class TrayIcon : IDisposable
     private TrayMenuWindow? menu;
     private Action? notificationClicked;
 
+    /// <summary>The file whose first icon is shown; a host process without the application's icon, such as the test host, sets it.</summary>
+    internal static string IconFile { get; set; } = Environment.ProcessPath!;
+
     public TrayIcon(
         nint window,
         Action show,
@@ -61,7 +64,7 @@ internal sealed class TrayIcon : IDisposable
 
     private static nint LoadApplicationIcon()
     {
-        ExtractIconEx(file: Environment.ProcessPath!, index: 0, out var large, out var small, count: 1);
+        ExtractIconEx(IconFile, index: 0, out var large, out var small, count: 1);
         var icon = small != 0 ? small : large;
         if (large != 0 && large != icon) DestroyIcon(large);
         if (icon == 0) throw new InvalidOperationException("The application icon could not be loaded.");

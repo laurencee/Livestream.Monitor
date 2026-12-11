@@ -93,6 +93,12 @@ internal sealed class VerticalScrollBar(Action<int> scrollTo)
         thumb = new RectangleF(x: area.X + ThumbInset, y: top, width: Width - ThumbInset * 2, height: length);
     }
 
+    // The arrow buttons' automation ids for the last prefix drawn with.
+    private (string? Prefix, string Up, string Down) automationIds = (null, "", "");
+
+    private Action StepUp => field ??= () => Step(Part.LineUp);
+    private Action StepDown => field ??= () => Step(Part.LineDown);
+
     public void Draw(SurfaceUi ui, string? automationPrefix = null)
     {
         if (!IsVisible) return;
@@ -111,18 +117,21 @@ internal sealed class VerticalScrollBar(Action<int> scrollTo)
 
         if (automationPrefix != null)
         {
+            if (automationPrefix != automationIds.Prefix)
+                automationIds = (automationPrefix, automationPrefix + ".scrollup", automationPrefix + ".scrolldown");
+
             ui.AddAutomationButton(
-                id: automationPrefix + ".scrollup",
+                id: automationIds.Up,
                 name: "Scroll up",
                 bounds: up,
-                action: () => Step(Part.LineUp),
+                action: StepUp,
                 enabled: position > 0
             );
             ui.AddAutomationButton(
-                id: automationPrefix + ".scrolldown",
+                id: automationIds.Down,
                 name: "Scroll down",
                 bounds: down,
-                action: () => Step(Part.LineDown),
+                action: StepDown,
                 enabled: position < maximum
             );
         }

@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Livestream.Monitor.Model.ApiClients;
 
 namespace Livestream.Monitor.Core.Settings;
@@ -30,7 +32,7 @@ internal sealed class StreamQualityDraft
         get
         {
             foreach (var (apiName, draft) in drafts)
-                if (!draft.Equals(GetSaved(apiName)))
+                if (!IsSaved(apiName, draft))
                     return true;
 
             return false;
@@ -42,17 +44,25 @@ internal sealed class StreamQualityDraft
     public void SaveChanges()
     {
         foreach (var (apiName, draft) in drafts)
-            if (!draft.Equals(GetSaved(apiName)))
+            if (!IsSaved(apiName, draft))
                 settings.FavoriteApiQualities[apiName] = Copy(draft);
     }
 
     public void Revert()
     {
-        foreach (var (apiName, _) in Platforms) drafts[apiName] = Copy(GetSaved(apiName));
+        foreach (var (apiName, _) in Platforms) drafts[apiName] = Copy(settings.GetSavedStreamQualities(apiName));
     }
 
-    private FavoriteQualities GetSaved(string apiName) =>
-        settings.GetSavedStreamQualities(apiName);
+    // Reads the saved entry directly, since the settings pane checks for changes every frame and reading saved preferences
+    // creates defaults for platforms without them.
+    private bool IsSaved(string apiName, FavoriteQualities draft)
+    {
+        settings.FavoriteApiQualities.TryGetValue(apiName, out var saved);
+        var savedFallback = saved?.FallbackQuality ?? FavoriteQualities.FallbackQualityOption.Best;
+
+        return draft.FallbackQuality == savedFallback &&
+               CollectionsMarshal.AsSpan(draft.Qualities).SequenceEqual(CollectionsMarshal.AsSpan(saved?.Qualities));
+    }
 
     // Copy the list so draft edits don't change saved settings.
     private static FavoriteQualities Copy(FavoriteQualities source) => new()

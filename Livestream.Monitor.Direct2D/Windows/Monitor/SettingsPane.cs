@@ -53,7 +53,10 @@ internal sealed class SettingsPane
     private readonly HashSet<string> seededInputs = [];
     private readonly Dictionary<string, PathState> paths = new(StringComparer.Ordinal);
     private readonly bool[] expanded = [true, false, false, false, false, false];
+    private readonly IndexedValues<string> sectionIds = new(static i => $"settings.section.{i}");
     private readonly StreamQualityPane streamQualities;
+    private PlatformSection[]? platformSections;
+    private Action<string>? minimumChanged;
     private int scroll;
     private int maximumScroll;
     private string minimumViewersText;
@@ -107,23 +110,49 @@ internal sealed class SettingsPane
 
     public bool RevealPendingPlatform(SurfaceUi ui)
     {
-        var current = handler.Settings;
-        SyncTwitchAuth(ui, current.Twitch);
-        if (RevealIfEdited(TwitchSectionIndex, "Twitch", twitchDraft, current.Twitch ?? new TwitchSettings())) return true;
-        if (RevealIfEdited(KickSectionIndex, "Kick", kickDraft, current.Kick ?? new KickSettings())) return true;
-        return RevealIfEdited(YouTubeSectionIndex, "YouTube", youTubeDraft, current.YouTube ?? new YouTubeSettings());
-
-        bool RevealIfEdited(int index, string name, ApiPlatformSettings platform, ApiPlatformSettings saved)
+        SyncTwitchAuth(ui, handler.Settings.Twitch);
+        foreach (var section in Sections(ui))
         {
-            if (Matches(platform, saved)) return false;
+            if (Matches(section.Draft, section.Saved)) continue;
 
             // Executable availability can change while this draft is open.
             paths.Clear();
-            var action = FindInvalidPath(platform, name) == null ? ".save" : ".revert";
-            Reveal(index, "settings." + name + action);
+            Reveal(section.Index, section.FindInvalidPath() == null ? section.SaveId : section.RevertId);
             return true;
         }
+
+        return false;
     }
+
+    // The sections' actions act on the UI the pane draws with.
+    private PlatformSection[] Sections(SurfaceUi ui) =>
+        platformSections ??=
+        [
+            new PlatformSection(
+                pane: this,
+                ui: ui,
+                index: TwitchSectionIndex,
+                name: "Twitch",
+                draft: twitchDraft,
+                findSaved: static settings => settings.Twitch,
+                defaults: new TwitchSettings()),
+            new PlatformSection(
+                pane: this,
+                ui: ui,
+                index: KickSectionIndex,
+                name: "Kick",
+                draft: kickDraft,
+                findSaved: static settings => settings.Kick,
+                defaults: new KickSettings()),
+            new PlatformSection(
+                pane: this,
+                ui: ui,
+                index: YouTubeSectionIndex,
+                name: "YouTube",
+                draft: youTubeDraft,
+                findSaved: static settings => settings.YouTube,
+                defaults: new YouTubeSettings()),
+        ];
 
     public void Draw(SurfaceUi ui, RectangleF bounds)
     {
@@ -151,38 +180,13 @@ internal sealed class SettingsPane
         DrawExpander(ui, body, ref y, index: StreamNotificationsSectionIndex, title: "Stream Notifications");
         if (expanded[StreamNotificationsSectionIndex]) DrawStreamNotifications(ui, body, ref y);
         y += SectionGap;
-        var current = handler.Settings;
-        SyncTwitchAuth(ui, current.Twitch);
-        DrawPlatformSection(
-            ui,
-            body,
-            ref y,
-            index: TwitchSectionIndex,
-            name: "Twitch",
-            platform: twitchDraft,
-            saved: current.Twitch ?? new TwitchSettings()
-        );
-        y += SectionGap;
-        DrawPlatformSection(
-            ui,
-            body,
-            ref y,
-            index: KickSectionIndex,
-            name: "Kick",
-            platform: kickDraft,
-            saved: current.Kick ?? new KickSettings()
-        );
-        y += SectionGap;
-        DrawPlatformSection(
-            ui,
-            body,
-            ref y,
-            index: YouTubeSectionIndex,
-            name: "YouTube",
-            platform: youTubeDraft,
-            saved: current.YouTube ?? new YouTubeSettings()
-        );
-        y += SectionGap;
+        SyncTwitchAuth(ui, handler.Settings.Twitch);
+        foreach (var section in Sections(ui))
+        {
+            DrawPlatformSection(ui, body, ref y, section);
+            y += SectionGap;
+        }
+
         const int StreamQualitySectionIndex = 4;
         DrawExpander(ui, body, ref y, index: StreamQualitySectionIndex, title: "Stream quality");
         if (expanded[StreamQualitySectionIndex])
@@ -193,7 +197,7 @@ internal sealed class SettingsPane
                 id: "settings.save",
                 text: "Save stream quality",
                 bounds: saveBounds,
-                action: SaveStreamQuality,
+                action: SaveStreamQualityAction,
                 enabled: streamQualities.HasChanges
             );
         }
@@ -298,7 +302,7 @@ internal sealed class SettingsPane
             choices: BaseNames,
             selectedIndex: baseIndex,
             bounds: baseBounds,
-            changed: SetBaseTheme,
+            changed: SetBaseThemeAction,
             keepOpen: true
         );
         ui.Combo(
@@ -308,7 +312,7 @@ internal sealed class SettingsPane
             choices: AccentNames,
             selectedIndex: accentIndex,
             bounds: accentBounds,
-            changed: SetAccent,
+            changed: SetAccentAction,
             keepOpen: true
         );
 
@@ -319,10 +323,10 @@ internal sealed class SettingsPane
             ui,
             checkboxesBody,
             ref y,
-            "versions",
+            "settings.versions",
             "Check for new app versions",
             current.CheckForNewVersions,
-            value => SavePreference(() => current.CheckForNewVersions = value),
+            SaveCheckForNewVersions,
             height: PreferenceCheckHeight,
             toolTip: "When unchecked, app version checks on startup are disabled."
         );
@@ -330,10 +334,10 @@ internal sealed class SettingsPane
             ui,
             checkboxesBody,
             ref y,
-            "refresherrors",
+            "settings.refresherrors",
             "Disable refresh error dialogs",
             current.DisableRefreshErrorDialogs,
-            value => SavePreference(() => current.DisableRefreshErrorDialogs = value),
+            SaveDisableRefreshErrorDialogs,
             height: PreferenceCheckHeight,
             toolTip: "When checked, refresh failure dialogs are disabled."
         );
@@ -341,10 +345,10 @@ internal sealed class SettingsPane
             ui,
             checkboxesBody,
             ref y,
-            "traypopup",
+            "settings.traypopup",
             "Disable minimize to tray popup",
             current.DisableMinimizeToTrayNotification,
-            value => SavePreference(() => current.DisableMinimizeToTrayNotification = value),
+            SaveDisableMinimizeToTrayNotification,
             height: PreferenceCheckHeight,
             toolTip: "When checked, the first minimize-to-tray popup after launch is disabled."
         );
@@ -352,10 +356,10 @@ internal sealed class SettingsPane
             ui,
             checkboxesBody,
             ref y,
-            "output",
+            "settings.output",
             "Hide stream output on load",
             current.HideStreamOutputMessageBoxOnLoad,
-            value => SavePreference(() => current.HideStreamOutputMessageBoxOnLoad = value),
+            SaveHideStreamOutputMessageBoxOnLoad,
             height: PreferenceCheckHeight,
             toolTip: "When checked, the stream output box is hidden after a successful launch."
         );
@@ -365,7 +369,7 @@ internal sealed class SettingsPane
         y += OpenFileGap;
         var openBounds = Row(body, ref y, RowHeight);
         const string DocumentSymbol = "\uE8A5";
-        ui.Button(id: "settings.openfile", text: "Open settings file", bounds: openBounds, action: () => _ = OpenSettings(), symbol: DocumentSymbol);
+        ui.Button(id: "settings.openfile", text: "Open settings file", bounds: openBounds, action: OpenSettingsAction, symbol: DocumentSymbol);
     }
 
     private void DrawStreamNotifications(SurfaceUi ui, RectangleF body, ref float y)
@@ -388,10 +392,10 @@ internal sealed class SettingsPane
             name: "Popular alert threshold",
             minimumViewersText,
             placeholder: "",
-            MinimumChanged,
+            minimumChanged ??= CreateMinimumChanged(ui),
             spacing: GroupInputSpacing,
             toolTip: MinimumToolTip,
-            commit: SaveMinimumViewers);
+            commit: SaveMinimumViewersAction);
 
         DrawTextRow(ui, "Saves on Enter or when you leave the field.", minimumBody, ref y, spacing: GroupInputSpacing, color: ui.Palette.MutedText);
 
@@ -411,10 +415,10 @@ internal sealed class SettingsPane
             ui,
             checkboxesBody,
             ref y,
-            "notifications",
+            "settings.notifications",
             "Disable notifications",
             current.DisableNotifications,
-            value => SavePreference(() => current.DisableNotifications = value),
+            SaveDisableNotifications,
             height: PreferenceCheckHeight,
             toolTip: "When checked, all notifications are disabled."
         );
@@ -422,10 +426,10 @@ internal sealed class SettingsPane
             ui,
             checkboxesBody,
             ref y,
-            "categorychangenotifications",
+            "settings.categorychangenotifications",
             "Enable category change notifications",
             current.EnableCategoryChangeNotifications,
-            value => SavePreference(() => current.EnableCategoryChangeNotifications = value),
+            SaveEnableCategoryChangeNotifications,
             height: PreferenceCheckHeight,
             toolTip: "Show category changes for all followed streams with Enable Notifications turned on."
         );
@@ -433,10 +437,10 @@ internal sealed class SettingsPane
             ui,
             checkboxesBody,
             ref y,
-            "foregroundonstreamonline",
+            "settings.foregroundonstreamonline",
             "Bring app forward on live alerts",
             current.BringToForegroundOnStreamOnline,
-            value => SavePreference(() => current.BringToForegroundOnStreamOnline = value),
+            SaveBringToForegroundOnStreamOnline,
             height: PreferenceCheckHeight,
             toolTip: "When a followed stream goes live and the app isn't minimized, bring the app window to the foreground."
         );
@@ -453,14 +457,14 @@ internal sealed class SettingsPane
             "Channel icon",
             current.StreamNotificationImage == StreamNotificationImage.ChannelIcon,
             channelIcon,
-            _ => SavePreference(() => current.StreamNotificationImage = StreamNotificationImage.ChannelIcon),
+            SaveChannelIconImage,
             group: "settings.notificationimage");
         ui.Radio(
             "settings.notificationimage.thumbnail",
             "Live thumbnail",
             current.StreamNotificationImage == StreamNotificationImage.LiveThumbnail,
             liveThumbnail,
-            _ => SavePreference(() => current.StreamNotificationImage = StreamNotificationImage.LiveThumbnail),
+            SaveLiveThumbnailImage,
             group: "settings.notificationimage");
         y += InputSpacing;
 
@@ -473,43 +477,41 @@ internal sealed class SettingsPane
             "Short",
             !current.UseLongStreamNotificationBanners,
             shortBanner,
-            _ => SavePreference(() => current.UseLongStreamNotificationBanners = false),
+            SaveShortBanners,
             group: "settings.bannerduration");
         ui.Radio(
             "settings.bannerduration.long",
             "Long",
             current.UseLongStreamNotificationBanners,
             longBanner,
-            _ => SavePreference(() => current.UseLongStreamNotificationBanners = true),
+            SaveLongBanners,
             group: "settings.bannerduration");
         y += GroupInputSpacing;
         EndGroup(ui, body, notificationTop, ref y);
-
-        void MinimumChanged(string value)
-        {
-            if (value.Length > MaximumViewerDigits || value.Any(character => !char.IsAsciiDigit(character)))
-            {
-                ui.SetValue(MinimumViewersId, minimumViewersText);
-                return;
-            }
-
-            minimumViewersText = value;
-            validMinimumViewers = value.Length != 0;
-        }
     }
+
+    private Action<string> CreateMinimumChanged(SurfaceUi ui) => value =>
+    {
+        if (value.Length > MaximumViewerDigits || value.Any(character => !char.IsAsciiDigit(character)))
+        {
+            ui.SetValue(MinimumViewersId, minimumViewersText);
+            return;
+        }
+
+        minimumViewersText = value;
+        validMinimumViewers = value.Length != 0;
+    };
 
     private void DrawPlatformSection(
         SurfaceUi ui,
         RectangleF body,
         ref float y,
-        int index,
-        string name,
-        ApiPlatformSettings platform,
-        ApiPlatformSettings saved)
+        PlatformSection section)
     {
-        var edited = !Matches(platform, saved);
-        DrawExpander(ui, body, ref y, index, name, edited);
-        if (!expanded[index]) return;
+        var platform = section.Draft;
+        var edited = !Matches(platform, section.Saved);
+        DrawExpander(ui, body, ref y, section.Index, section.Name, edited);
+        if (!expanded[section.Index]) return;
 
         if (platform is TwitchSettings twitch)
         {
@@ -527,7 +529,7 @@ internal sealed class SettingsPane
                 name: "Auth token",
                 twitch.AuthToken,
                 "",
-                value => twitch.AuthToken = value,
+                SetTwitchAuthToken,
                 spacing: GroupInputSpacing,
                 toolTip: AuthToolTip
             );
@@ -538,10 +540,10 @@ internal sealed class SettingsPane
                 ui,
                 authBody,
                 ref y,
-                "bypass",
+                "settings.bypass",
                 "Bypass OAuth to Twitch",
                 twitch.PassthroughClientId,
-                value => twitch.PassthroughClientId = value,
+                SetTwitchPassthroughClientId,
                 height: GroupCheckHeight,
                 toolTip: BypassToolTip
             );
@@ -549,19 +551,16 @@ internal sealed class SettingsPane
         }
 
         var hint = platform is TwitchSettings ? "Args support {url} and {auth_token}." : "Args support {url}.";
-        var streamId = name + ".stream";
-        var vodId = name + ".vod";
-        var chatId = name + ".chat";
-        DrawCommand(ui, body, ref y, streamId, title: "Stream command", platform.StreamCommand, hint);
+        DrawCommand(ui, body, ref y, section.Stream, hint);
         y += SectionGap;
-        DrawCommand(ui, body, ref y, vodId, title: "VOD command", platform.VodCommand, hint);
+        DrawCommand(ui, body, ref y, section.Vod, hint);
         y += SectionGap;
-        DrawCommand(ui, body, ref y, chatId, title: "Chat command", platform.ChatCommand, hint);
+        DrawCommand(ui, body, ref y, section.Chat, hint);
         y += SectionGap;
 
-        var invalidPath = edited ? FindInvalidPath(platform, name) : null;
-        var status = !edited ? $"{name} settings saved." :
-            invalidPath == null ? $"{name} has unsaved changes." : $"{name} has an invalid command path.";
+        var invalidPath = edited ? section.FindInvalidPath() : null;
+        var status = !edited ? section.SavedStatus :
+            invalidPath == null ? section.UnsavedStatus : section.InvalidPathStatus;
 
         var statusBounds = DrawTextRow(ui, status, body, ref y, spacing: LabelSpacing);
         var actions = Row(body, ref y, SaveButtonHeight);
@@ -569,78 +568,34 @@ internal sealed class SettingsPane
         var actionWidth = (actions.Width - ActionGap * 2) / 3;
         var saveBounds = actions with { Width = actionWidth };
         var revertBounds = saveBounds with { X = saveBounds.Right + ActionGap };
-        var saveId = "settings." + name + ".save";
-        var revertId = "settings." + name + ".revert";
         var canSave = edited && invalidPath == null;
-        var saveName = $"Save {name} settings";
-        var revertName = $"Revert {name} changes";
-        ui.Button(id: saveId, text: "Save", bounds: saveBounds, action: Save, enabled: canSave, name: saveName);
-        ui.Button(id: revertId, text: "Revert", bounds: revertBounds, action: Revert, enabled: edited, name: revertName);
+        ui.Button(id: section.SaveId, text: "Save", bounds: saveBounds, action: section.Save, enabled: canSave, name: section.SaveName);
+        ui.Button(
+            id: section.RevertId,
+            text: "Revert",
+            bounds: revertBounds,
+            action: section.Revert,
+            enabled: edited,
+            name: section.RevertName
+        );
 
-        if (invalidPath is { } path)
+        if (invalidPath != null)
         {
             var errorBounds = saveBounds with { X = revertBounds.Right + ActionGap };
             ui.Button(
-                id: "settings." + name + ".showerror",
+                id: section.ShowErrorId,
                 text: "Show error",
                 bounds: errorBounds,
-                action: () => Reveal(index, path),
+                action: section.ShowError,
                 accent: true,
                 toolTip: "Show the command path blocking Save"
             );
         }
 
-        if (revealTarget == saveId || revealTarget == revertId)
+        if (revealTarget == section.SaveId || revealTarget == section.RevertId)
         {
             var target = RectangleF.Union(statusBounds, actions);
             revealBounds = target.Height <= body.Height ? target : actions;
-        }
-
-        void Save()
-        {
-            if (saved is TwitchSettings currentTwitch) SyncTwitchAuth(ui, currentTwitch);
-            if (Matches(platform, saved)) return;
-
-            paths.Clear();
-            if (FindInvalidPath(platform, name) != null) return;
-
-            var updated = platform switch
-            {
-                TwitchSettings => (ApiPlatformSettings)new TwitchSettings(),
-                KickSettings => new KickSettings(),
-                YouTubeSettings => new YouTubeSettings(),
-                _ => throw new ArgumentOutOfRangeException(nameof(platform)),
-            };
-
-            CopyPlatform(platform, updated);
-            if (!handler.TrySavePlatformSettings(updated))
-            {
-                _ = dialogs.ShowMessage("Unable to save settings", "Check that settings.json is writable and try again.");
-                return;
-            }
-
-            if (updated is TwitchSettings updatedTwitch && saved is TwitchSettings previous &&
-                (updatedTwitch.AuthToken != previous.AuthToken || updatedTwitch.PassthroughClientId != previous.PassthroughClientId))
-            {
-                twitchAuthChanged?.Invoke();
-            }
-        }
-
-        void Revert()
-        {
-            if (platform is TwitchSettings)
-                ui.SetValue(TwitchAuthTokenId, ((TwitchSettings)saved).AuthToken ?? "");
-
-            ResetCommand(streamId, saved.StreamCommand);
-            ResetCommand(vodId, saved.VodCommand);
-            ResetCommand(chatId, saved.ChatCommand);
-            CopyPlatform(saved, platform);
-        }
-
-        void ResetCommand(string id, ExecCommand? command)
-        {
-            ui.SetValue(id + ".path", command?.FilePath ?? "");
-            ui.SetValue(id + ".args", command?.Args ?? "");
         }
     }
 
@@ -648,29 +603,23 @@ internal sealed class SettingsPane
         SurfaceUi ui,
         RectangleF body,
         ref float y,
-        string id,
-        string title,
-        ExecCommand command,
+        CommandSection section,
         string hint)
     {
-        DrawTextRow(ui, title, body, ref y, spacing: HeadingSpacing, weight: FontWeight.SemiBold);
+        var command = section.Command;
+        DrawTextRow(ui, section.Title, body, ref y, spacing: HeadingSpacing, weight: FontWeight.SemiBold);
         var pathTop = y;
         var pathBody = BeginGroup(body, ref y);
         DrawTextRow(ui, text: "File path", pathBody, ref y, spacing: LabelSpacing);
-        var pathId = id + ".path";
         var inputBounds = DrawInput(
             ui,
             pathBody,
             ref y,
-            pathId,
-            name: $"{title} file path",
+            section.PathId,
+            name: section.PathName,
             command.FilePath,
             "",
-            value =>
-            {
-                paths.Remove(value);
-                command.FilePath = value;
-            },
+            section.SetPath,
             spacing: GroupInputSpacing,
             toolTip: "Enter a command name on PATH or a full executable path."
         );
@@ -679,7 +628,7 @@ internal sealed class SettingsPane
         var statusColor = state.Valid ? ui.Palette.Text : InvalidFieldColor(ui.Palette);
         const float HintFontSize = 11;
         var status = DrawTextRow(ui, state.Message, pathBody, ref y, spacing: GroupInputSpacing, color: statusColor, size: HintFontSize);
-        if (!state.Valid) MarkInvalidInput(ui: ui, id: pathId, inputBounds: inputBounds, statusBounds: status, viewportHeight: body.Height);
+        if (!state.Valid) MarkInvalidInput(ui: ui, id: section.PathId, inputBounds: inputBounds, statusBounds: status, viewportHeight: body.Height);
         EndGroup(ui, body, pathTop, ref y);
 
         var argsTop = y;
@@ -690,11 +639,11 @@ internal sealed class SettingsPane
             ui,
             argsBody,
             ref y,
-            id + ".args",
-            name: $"{title} arguments",
+            section.ArgsId,
+            name: section.ArgsName,
             command.Args,
             "",
-            value => command.Args = value,
+            section.SetArgs,
             spacing: GroupInputSpacing
         );
         EndGroup(ui, body, argsTop, ref y);
@@ -705,20 +654,20 @@ internal sealed class SettingsPane
             ui,
             captureBody,
             ref y,
-            id + ".stdout",
+            section.StandardOutputId,
             "Capture stdout",
             command.CaptureStandardOutput,
-            value => command.CaptureStandardOutput = value,
+            section.SetCaptureStandardOutput,
             height: GroupCheckHeight
         );
         DrawCheck(
             ui,
             captureBody,
             ref y,
-            id + ".stderr",
+            section.StandardErrorId,
             "Capture stderr",
             command.CaptureErrorOutput,
-            value => command.CaptureErrorOutput = value,
+            section.SetCaptureErrorOutput,
             height: GroupCheckHeight
         );
         EndGroup(ui, body, captureTop, ref y, spacing: 0);
@@ -761,11 +710,11 @@ internal sealed class SettingsPane
         var statusColor = ui.Palette.IsDark ? DarkThemeUnsaved : LightThemeUnsaved;
         var bounds = Row(body, ref y, RowHeight);
         ui.Expander(
-            "settings.section." + index,
+            sectionIds[index],
             title,
             expanded[index],
             bounds,
-            value => expanded[index] = value,
+            SetExpanded[index],
             status: edited ? "(unsaved)" : null,
             statusColor: statusColor);
         if (expanded[index]) y += GroupGap;
@@ -803,8 +752,7 @@ internal sealed class SettingsPane
         string? toolTip = null)
     {
         var bounds = Row(body, ref y, height);
-        var widgetId = "settings." + id;
-        ui.Check(widgetId, text, value, bounds, changed, toolTip: toolTip);
+        ui.Check(id, text, value, bounds, changed, toolTip: toolTip);
     }
 
     private static RectangleF Row(RectangleF body, ref float y, float height)
@@ -848,6 +796,44 @@ internal sealed class SettingsPane
         const uint LightThemeError = 0xFFB00020;
         return palette.IsDark ? DarkThemeError : LightThemeError;
     }
+
+    // Widgets take the same delegate instances every frame, since creating them per frame allocates.
+    private Action<int> SetBaseThemeAction => field ??= SetBaseTheme;
+    private Action<int> SetAccentAction => field ??= SetAccent;
+    private Action SaveMinimumViewersAction => field ??= SaveMinimumViewers;
+    private Action SaveStreamQualityAction => field ??= SaveStreamQuality;
+    private Action OpenSettingsAction => field ??= () => _ = OpenSettings();
+    private Action<bool> SaveCheckForNewVersions => field ??= value => SavePreference(() => handler.Settings.CheckForNewVersions = value);
+
+    private Action<bool> SaveDisableRefreshErrorDialogs =>
+        field ??= value => SavePreference(() => handler.Settings.DisableRefreshErrorDialogs = value);
+
+    private Action<bool> SaveDisableMinimizeToTrayNotification =>
+        field ??= value => SavePreference(() => handler.Settings.DisableMinimizeToTrayNotification = value);
+
+    private Action<bool> SaveHideStreamOutputMessageBoxOnLoad =>
+        field ??= value => SavePreference(() => handler.Settings.HideStreamOutputMessageBoxOnLoad = value);
+
+    private Action<bool> SaveDisableNotifications => field ??= value => SavePreference(() => handler.Settings.DisableNotifications = value);
+
+    private Action<bool> SaveEnableCategoryChangeNotifications =>
+        field ??= value => SavePreference(() => handler.Settings.EnableCategoryChangeNotifications = value);
+
+    private Action<bool> SaveBringToForegroundOnStreamOnline =>
+        field ??= value => SavePreference(() => handler.Settings.BringToForegroundOnStreamOnline = value);
+
+    private Action<bool> SaveChannelIconImage =>
+        field ??= _ => SavePreference(() => handler.Settings.StreamNotificationImage = StreamNotificationImage.ChannelIcon);
+
+    private Action<bool> SaveLiveThumbnailImage =>
+        field ??= _ => SavePreference(() => handler.Settings.StreamNotificationImage = StreamNotificationImage.LiveThumbnail);
+
+    private Action<bool> SaveShortBanners => field ??= _ => SavePreference(() => handler.Settings.UseLongStreamNotificationBanners = false);
+    private Action<bool> SaveLongBanners => field ??= _ => SavePreference(() => handler.Settings.UseLongStreamNotificationBanners = true);
+    private Action<string> SetTwitchAuthToken => field ??= value => twitchDraft.AuthToken = value;
+    private Action<bool> SetTwitchPassthroughClientId => field ??= value => twitchDraft.PassthroughClientId = value;
+
+    private IndexedValues<Action<bool>> SetExpanded => field ??= new(index => value => expanded[index] = value);
 
     private void SetBaseTheme(int index) =>
         handler.Settings.MetroThemeBaseColour = index == 0 ? MetroThemeBaseColour.BaseLight : MetroThemeBaseColour.BaseDark;
@@ -910,15 +896,6 @@ internal sealed class SettingsPane
         }
     }
 
-    private string? FindInvalidPath(ApiPlatformSettings platform, string name)
-    {
-        if (!ResolvePath(platform.StreamCommand.FilePath).Valid) return name + ".stream.path";
-        if (!ResolvePath(platform.VodCommand.FilePath).Valid) return name + ".vod.path";
-        if (!ResolvePath(platform.ChatCommand.FilePath).Valid) return name + ".chat.path";
-
-        return null;
-    }
-
     private PathState ResolvePath(string? path)
     {
         path ??= "";
@@ -967,4 +944,126 @@ internal sealed class SettingsPane
     }
 
     private sealed record PathState(bool Valid, string Message);
+
+    /// <summary>One platform's draft commands with the ids, text and actions its section draws every frame.</summary>
+    private sealed class PlatformSection(
+        SettingsPane pane,
+        SurfaceUi ui,
+        int index,
+        string name,
+        ApiPlatformSettings draft,
+        Func<Settings, ApiPlatformSettings?> findSaved,
+        ApiPlatformSettings defaults)
+    {
+        public int Index { get; } = index;
+        public string Name { get; } = name;
+        public ApiPlatformSettings Draft { get; } = draft;
+        public CommandSection Stream { get; } = new(pane: pane, id: name + ".stream", title: "Stream command", command: draft.StreamCommand);
+        public CommandSection Vod { get; } = new(pane: pane, id: name + ".vod", title: "VOD command", command: draft.VodCommand);
+        public CommandSection Chat { get; } = new(pane: pane, id: name + ".chat", title: "Chat command", command: draft.ChatCommand);
+        public string SaveId { get; } = "settings." + name + ".save";
+        public string RevertId { get; } = "settings." + name + ".revert";
+        public string ShowErrorId { get; } = "settings." + name + ".showerror";
+        public string SaveName { get; } = $"Save {name} settings";
+        public string RevertName { get; } = $"Revert {name} changes";
+        public string SavedStatus { get; } = $"{name} settings saved.";
+        public string UnsavedStatus { get; } = $"{name} has unsaved changes.";
+        public string InvalidPathStatus { get; } = $"{name} has an invalid command path.";
+
+        // Settings without this platform compare against its defaults, which nothing modifies.
+        public ApiPlatformSettings Saved => findSaved(pane.handler.Settings) ?? defaults;
+
+        public Action Save => field ??= SaveDraft;
+        public Action Revert => field ??= RevertDraft;
+        public Action ShowError => field ??= RevealInvalidPath;
+
+        public string? FindInvalidPath()
+        {
+            if (!pane.ResolvePath(Stream.Command.FilePath).Valid) return Stream.PathId;
+            if (!pane.ResolvePath(Vod.Command.FilePath).Valid) return Vod.PathId;
+            if (!pane.ResolvePath(Chat.Command.FilePath).Valid) return Chat.PathId;
+
+            return null;
+        }
+
+        private void SaveDraft()
+        {
+            var saved = Saved;
+            if (saved is TwitchSettings currentTwitch) pane.SyncTwitchAuth(ui, currentTwitch);
+            if (Matches(Draft, saved)) return;
+
+            pane.paths.Clear();
+            if (FindInvalidPath() != null) return;
+
+            var updated = Draft switch
+            {
+                TwitchSettings => (ApiPlatformSettings)new TwitchSettings(),
+                KickSettings => new KickSettings(),
+                YouTubeSettings => new YouTubeSettings(),
+                _ => throw new InvalidOperationException($"{Draft.GetType().Name} has no saved settings type."),
+            };
+
+            CopyPlatform(Draft, updated);
+            if (!pane.handler.TrySavePlatformSettings(updated))
+            {
+                _ = pane.dialogs.ShowMessage("Unable to save settings", "Check that settings.json is writable and try again.");
+                return;
+            }
+
+            if (updated is TwitchSettings updatedTwitch && saved is TwitchSettings previous &&
+                (updatedTwitch.AuthToken != previous.AuthToken || updatedTwitch.PassthroughClientId != previous.PassthroughClientId))
+            {
+                pane.twitchAuthChanged?.Invoke();
+            }
+        }
+
+        private void RevertDraft()
+        {
+            var saved = Saved;
+            if (saved is TwitchSettings savedTwitch) ui.SetValue(TwitchAuthTokenId, savedTwitch.AuthToken ?? "");
+
+            Stream.Reset(ui, saved.StreamCommand);
+            Vod.Reset(ui, saved.VodCommand);
+            Chat.Reset(ui, saved.ChatCommand);
+            CopyPlatform(saved, Draft);
+        }
+
+        private void RevealInvalidPath()
+        {
+            if (FindInvalidPath() is { } path) pane.Reveal(Index, path);
+        }
+    }
+
+    /// <summary>One command of a platform draft with the ids, names and setters its inputs and checks use.</summary>
+    private sealed class CommandSection(
+        SettingsPane pane,
+        string id,
+        string title,
+        ExecCommand command)
+    {
+        public string Title { get; } = title;
+        public ExecCommand Command { get; } = command;
+        public string PathId { get; } = id + ".path";
+        public string ArgsId { get; } = id + ".args";
+        public string StandardOutputId { get; } = "settings." + id + ".stdout";
+        public string StandardErrorId { get; } = "settings." + id + ".stderr";
+        public string PathName { get; } = $"{title} file path";
+        public string ArgsName { get; } = $"{title} arguments";
+
+        public Action<string> SetPath => field ??= value =>
+        {
+            pane.paths.Remove(value);
+            Command.FilePath = value;
+        };
+
+        public Action<string> SetArgs => field ??= value => Command.Args = value;
+        public Action<bool> SetCaptureStandardOutput => field ??= value => Command.CaptureStandardOutput = value;
+        public Action<bool> SetCaptureErrorOutput => field ??= value => Command.CaptureErrorOutput = value;
+
+        public void Reset(SurfaceUi ui, ExecCommand? saved)
+        {
+            ui.SetValue(PathId, saved?.FilePath ?? "");
+            ui.SetValue(ArgsId, saved?.Args ?? "");
+        }
+    }
 }

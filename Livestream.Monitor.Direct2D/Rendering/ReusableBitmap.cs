@@ -38,21 +38,14 @@ internal sealed class ReusableBitmap(GraphicsDevice graphics) : IDisposable
     }
 
     /// <summary>Decodes an image scaled to the given size; shows nothing for invalid data.</summary>
-    public unsafe void Load(byte[] encoded, int width, int height)
+    public void Load(byte[] encoded, int width, int height)
     {
         Resize(width, height);
         hasDecodedPixels = false;
         Revision++;
         try
         {
-            fixed (byte* data = encoded)
-            {
-                var factory = graphics.ImagingFactory;
-                using var stream = factory.CreateMemoryStream(data, encoded.Length);
-                using var converted = factory.DecodeFirstFrame(stream, WicFactory.PixelFormat32BppPbgra);
-                using var scaled = factory.CreateScaler(converted, PixelWidth, PixelHeight);
-                scaled.CopyPixels(Stride, pixels);
-            }
+            graphics.ImagingFactory.DecodeScaled(encoded, WicFactory.PixelFormat32BppPbgra, PixelWidth, PixelHeight, Stride, pixels);
         }
         catch (COMException)
         {

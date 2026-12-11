@@ -50,6 +50,11 @@ internal sealed class DialogPane(
     public RectangleF PanelBounds { get; private set; }
     private VerticalScrollBar ScrollBar => field ??= new VerticalScrollBar(ScrollToLine);
 
+    // The dialog's widgets take the same delegate instances every frame, since a progress dialog draws every frame.
+    private Action AcceptAction => field ??= Accept;
+    private Action CancelAction => field ??= () => Complete(result: null, negativeSelected: true);
+    private Action<string> SetInput => field ??= value => input = value;
+
     public void Draw(SurfaceUi ui, SizeF size)
     {
         const uint BackdropOpacity = 0xB3000000;
@@ -116,8 +121,8 @@ internal sealed class DialogPane(
                 title,
                 "",
                 inputBounds,
-                value => input = value,
-                Accept
+                SetInput,
+                AcceptAction
             );
 
             if (inputTextNeedsSeeding)
@@ -155,7 +160,7 @@ internal sealed class DialogPane(
             id: "dialog.accept",
             text: affirmative,
             bounds: affirmativeBounds,
-            action: Accept,
+            action: AcceptAction,
             weight: FontWeight.SemiBold,
             flat: true
         );
@@ -166,7 +171,7 @@ internal sealed class DialogPane(
             id: "dialog.cancel",
             text: negative,
             bounds: cancelBounds,
-            action: () => Complete(result: null, negativeSelected: true),
+            action: CancelAction,
             weight: FontWeight.SemiBold,
             flat: true
         );

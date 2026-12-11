@@ -266,7 +266,7 @@ internal sealed class OutputWindow : CanvasWindow
             text: "Hide on load",
             value: hideOnLoad,
             bounds: checkBounds,
-            changed: SetHideOnLoad,
+            changed: SetHideOnLoadAction,
             toolTip: "Hides this message box automatically once a stream has loaded successfully");
     }
 
@@ -537,6 +537,9 @@ internal sealed class OutputWindow : CanvasWindow
         Win32.SendMessage(text, SetCharacterFormat, wParam: 0, formatPointer);
         Win32.SendMessage(text, SetCharacterFormat, AllText, formatPointer);
     }
+
+    // The check takes the same delegate every frame, since creating it per frame allocates.
+    private Action<bool> SetHideOnLoadAction => field ??= SetHideOnLoad;
 
     private void SetHideOnLoad(bool value)
     {

@@ -145,16 +145,16 @@ internal static unsafe partial class Win32
         public nint SmallIcon;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    /// <summary>MONITORINFOEXW, blittable so reading it allocates nothing.</summary>
+    [StructLayout(LayoutKind.Sequential)]
     public struct MonitorInfoEx
     {
+        public const int DeviceNameLength = 32;
         public uint Size;
         public Rect Monitor;
         public Rect WorkArea;
         public uint Flags;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string DeviceName;
+        public fixed char DeviceName[DeviceNameLength];
     }
 
     [LibraryImport("user32.dll", EntryPoint = "RegisterClassExW", SetLastError = true)]
@@ -319,9 +319,9 @@ internal static unsafe partial class Win32
     [LibraryImport("user32.dll")]
     public static partial nint MonitorFromWindow(nint window, uint flags);
 
-    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode)]
+    [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool GetMonitorInfo(nint monitor, ref MonitorInfoEx info);
+    public static partial bool GetMonitorInfo(nint monitor, ref MonitorInfoEx info);
 
     [return: MarshalAs(UnmanagedType.Bool)]
     public delegate bool MonitorCallback(
@@ -336,6 +336,14 @@ internal static unsafe partial class Win32
         nint deviceContext,
         nint clip,
         MonitorCallback callback,
+        nint data);
+
+    [LibraryImport("user32.dll", EntryPoint = "EnumDisplayMonitors")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static unsafe partial bool EnumDisplayMonitors(
+        nint deviceContext,
+        nint clip,
+        delegate* unmanaged<nint, nint, nint, nint, int> callback,
         nint data);
 
     [LibraryImport("user32.dll", EntryPoint = "MessageBoxW", StringMarshalling = StringMarshalling.Utf16)]

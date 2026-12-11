@@ -108,7 +108,10 @@ internal sealed class Painter(GraphicsDevice graphics) : IDisposable
     private readonly Dictionary<uint, D2DBrush> brushes = [];
     private readonly Dictionary<FormatKey, TextFormat> formats = [];
     private readonly Dictionary<LayoutKey, CachedLayout> layouts = [];
-    private readonly List<LayoutKey> expiredLayouts = [];
+
+    // Unit-square triangles, built once and scaled to each arrow's bounds as it is drawn.
+    private D2DPathGeometry? upTriangle;
+    private D2DPathGeometry? downTriangle;
     private string? systemSymbolFont;
     private int brushGeneration;
     private float scale = 1;
@@ -129,17 +132,14 @@ internal sealed class Painter(GraphicsDevice graphics) : IDisposable
 
         nextTrimMilliseconds = now + TrimIntervalMilliseconds;
 
+        // Removing while enumerating is allowed for a dictionary, and needs no list of the expired keys.
         foreach (var (key, layout) in layouts)
-            if (now - layout.LastUsedMilliseconds > LayoutRetentionMilliseconds)
-                expiredLayouts.Add(key);
-
-        foreach (var key in expiredLayouts)
         {
-            layouts[key].Layout.Dispose();
+            if (now - layout.LastUsedMilliseconds <= LayoutRetentionMilliseconds) continue;
+
+            layout.Layout.Dispose();
             layouts.Remove(key);
         }
-
-        expiredLayouts.Clear();
     }
 
     // Measuring lays text out leading-aligned: in an unbounded box, centred or trailing text has no usable precision.
@@ -195,6 +195,8 @@ internal sealed class Painter(GraphicsDevice graphics) : IDisposable
         foreach (var brush in brushes.Values) brush.Dispose();
         foreach (var layout in layouts.Values) layout.Layout.Dispose();
         foreach (var format in formats.Values) format.Dispose();
+        upTriangle?.Dispose();
+        downTriangle?.Dispose();
 
         brushes.Clear();
         layouts.Clear();
@@ -280,21 +282,34 @@ internal sealed class Painter(GraphicsDevice graphics) : IDisposable
     private void FillTriangle(D2DDeviceContext context, in DrawCommand command)
     {
         var bounds = PixelSnap.Bounds(command.Bounds, scale);
-        var up = command.Kind == DrawKind.TriangleUp;
-        var apex = new Vector2(bounds.X + bounds.Width / 2, up ? bounds.Top : bounds.Bottom);
-        var baseY = up ? bounds.Bottom : bounds.Top;
-        ReadOnlySpan<Vector2> corners = [new(bounds.Right, baseY), new(bounds.Left, baseY)];
+        var geometry = command.Kind == DrawKind.TriangleUp
+            ? upTriangle ??= CreateUnitTriangle(up: true)
+            : downTriangle ??= CreateUnitTriangle(up: false);
 
-        // Geometry is device-independent and cheap to build; arrows are only drawn when a frame changes.
-        using var geometry = graphics.CreatePathGeometry();
+        var placement = Matrix3x2.CreateScale(bounds.Width, bounds.Height) * Matrix3x2.CreateTranslation(bounds.X, bounds.Y);
+        context.SetTransform(placement * Matrix3x2.CreateScale(scale));
+        context.FillGeometry(geometry, Brush(command.Color));
+        context.SetTransform(Matrix3x2.CreateScale(scale));
+    }
 
-        using (var sink = geometry.Open())
+    private D2DPathGeometry CreateUnitTriangle(bool up)
+    {
+        var apex = new Vector2(0.5f, up ? 0 : 1);
+        var baseY = up ? 1 : 0;
+        ReadOnlySpan<Vector2> corners = [new(1, baseY), new(0, baseY)];
+        var geometry = graphics.CreatePathGeometry();
+        try
         {
+            using var sink = geometry.Open();
             sink.AddPolygon(apex, corners);
             sink.Close();
+            return geometry;
         }
-
-        context.FillGeometry(geometry, Brush(command.Color));
+        catch
+        {
+            geometry.Dispose();
+            throw;
+        }
     }
 
     // Wrapped text from the top of the box, or one line vertically centred in it and trimmed with an ellipsis.

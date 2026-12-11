@@ -11,12 +11,17 @@ internal sealed class ImageCache(GraphicsDevice graphics) : IDisposable
 {
     private readonly Dictionary<string, EmbeddedImage> embedded = [];
     private readonly Dictionary<FlagRegion, D2DBitmap> flags = [];
+
+    // Tiles look their flag up every frame, and finding some codes lowercases them, so each code is found once.
+    private readonly Dictionary<string, FlagRegion?> flagRegions = new(StringComparer.Ordinal);
     private int flagGeneration;
 
     /// <summary>The flag of a broadcaster language or country code, or null when there is none.</summary>
     public D2DBitmap? GetFlag(string? language)
     {
-        if (EmbeddedImages.FindFlag(language) is not { } region) return null;
+        if (language == null) return null;
+        if (!flagRegions.TryGetValue(language, out var found)) flagRegions[language] = found = EmbeddedImages.FindFlag(language);
+        if (found is not { } region) return null;
         if (region.IsStandalone) return GetEmbedded(EmbeddedImages.GuernseyFlag);
 
         if (flagGeneration != graphics.Generation)

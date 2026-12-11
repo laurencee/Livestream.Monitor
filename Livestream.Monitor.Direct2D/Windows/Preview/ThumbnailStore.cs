@@ -20,18 +20,19 @@ internal sealed class ThumbnailStore(Action loaded) : IDisposable
     /// <summary>The encoded image, or null while it downloads or after a failed download (retried later).</summary>
     public byte[]? Get(string url)
     {
-        var downloadable = Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-                           (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
-
-        if (!downloadable) return null;
-
-        var now = Environment.TickCount64;
-
+        // Only downloadable URLs are kept, so a kept one is not parsed again.
         if (!thumbnails.TryGetValue(url, out var thumbnail))
         {
+            var downloadable = Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+                               (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
+
+            if (!downloadable) return null;
+
             thumbnail = new Thumbnail();
             thumbnails.Add(url, thumbnail);
         }
+
+        var now = Environment.TickCount64;
 
         thumbnail.LastUse = now;
         if (thumbnail.Encoded != null || thumbnail.Downloading || now < thumbnail.RetryAt) return thumbnail.Encoded;

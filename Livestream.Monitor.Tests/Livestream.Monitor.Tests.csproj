@@ -9,12 +9,17 @@
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
 
-  <!-- Use -p:TestScope=All to include quality settings, or -p:TestScope=QualitySettings to run just that feature. -->
-  <PropertyGroup Condition="'$(TestScope)' != 'All'">
-    <_QualitySettingsFilter>Feature!=QualitySettings</_QualitySettingsFilter>
-    <_QualitySettingsFilter Condition="'$(TestScope)' == 'QualitySettings'">Feature=QualitySettings</_QualitySettingsFilter>
-    <VSTestTestCaseFilter Condition="'$(VSTestTestCaseFilter)' != ''">($(VSTestTestCaseFilter))&amp;$(_QualitySettingsFilter)</VSTestTestCaseFilter>
-    <VSTestTestCaseFilter Condition="'$(VSTestTestCaseFilter)' == ''">$(_QualitySettingsFilter)</VSTestTestCaseFilter>
+  <!--
+    Use -p:TestScope=All to include quality settings, or -p:TestScope=QualitySettings to run just that feature. The frame
+    allocation diagnostic runs only alone, with -p:TestScope=FrameAllocation.
+  -->
+  <PropertyGroup>
+    <_TestScopeFilter>Feature!=QualitySettings&amp;Feature!=FrameAllocation</_TestScopeFilter>
+    <_TestScopeFilter Condition="'$(TestScope)' == 'All'">Feature!=FrameAllocation</_TestScopeFilter>
+    <_TestScopeFilter Condition="'$(TestScope)' == 'QualitySettings'">Feature=QualitySettings</_TestScopeFilter>
+    <_TestScopeFilter Condition="'$(TestScope)' == 'FrameAllocation'">Feature=FrameAllocation</_TestScopeFilter>
+    <VSTestTestCaseFilter Condition="'$(VSTestTestCaseFilter)' != ''">($(VSTestTestCaseFilter))&amp;$(_TestScopeFilter)</VSTestTestCaseFilter>
+    <VSTestTestCaseFilter Condition="'$(VSTestTestCaseFilter)' == ''">$(_TestScopeFilter)</VSTestTestCaseFilter>
   </PropertyGroup>
 
   <ItemGroup>

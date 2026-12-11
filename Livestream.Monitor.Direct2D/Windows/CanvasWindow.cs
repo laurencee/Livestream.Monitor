@@ -117,6 +117,13 @@ internal abstract class CanvasWindow : DesktopWindow
     protected virtual void OnPresented() { }
 
     protected SurfaceUi Ui { get; }
+
+    /// <summary>The last drawn frame's elements, without publishing a tree.</summary>
+    internal IReadOnlyList<AutomationNode> DrawnAutomation => Ui.DrawnAutomation;
+
+    /// <summary>The number of frames presented, so a test can tell that its input redrew the window.</summary>
+    internal long PresentedFrames { get; private set; }
+
     protected GraphicsDevice Graphics => graphics;
     protected SizeF ClientSize { get; private set; }
     protected PointF Pointer { get; private set; }
@@ -257,13 +264,19 @@ internal abstract class CanvasWindow : DesktopWindow
         // Layout can request another frame, such as after clamping a settings pane's scroll offset.
         NeedsPaint = false;
         previousPalette = palette;
+
+        // Started before drawing, which measures text: after an idle spell a later start would release the layouts this
+        // frame just measured and lay them out again.
+        painter.BeginFrame(Environment.TickCount64);
+
         Win32.GetClientRect(Handle, out var bounds);
         ClientSize = new SizeF(bounds.Width / Scale, bounds.Height / Scale);
         drawCommands.Clear();
         var viewport = new RectangleF(PointF.Empty, ClientSize);
         Ui.IsWindowActive = IsWindowActive;
         Ui.ListMaximumHeight = Monitors.PrimaryScreenHeight / 3;
-        Ui.Begin(palette, viewport, HasDialog ? viewport : CoveredArea(ClientSize));
+        var coveredArea = HasDialog ? viewport : CoveredArea(ClientSize);
+        Ui.Begin(palette, viewport, coveredArea, underDialog: HasDialog);
         Ui.Fill(viewport, palette.Background);
         Draw(ClientSize);
 
@@ -285,7 +298,6 @@ internal abstract class CanvasWindow : DesktopWindow
         var present = surfaceChanged || surface.PendingSnapshotPath != null || !MatchesPresentedFrame();
         if (present)
         {
-            painter.BeginFrame(Environment.TickCount64);
             painter.Render(surface.Begin(), drawCommands, Scale);
         }
 
@@ -293,6 +305,7 @@ internal abstract class CanvasWindow : DesktopWindow
         if (present)
         {
             surface.EndAndPresent();
+            PresentedFrames++;
             rendered = true;
             presentedScale = Scale;
             presentedCommands.Clear();
@@ -359,6 +372,9 @@ internal abstract class CanvasWindow : DesktopWindow
     protected virtual void Minimize() => Hide();
     protected virtual bool IsCaption(PointF point) => point.Y < TitleHeight;
 
+    private Action RequestCloseAction => field ??= RequestClose;
+    private Action MinimizeAction => field ??= Minimize;
+
     protected void DrawCaption(string title, float width, bool minimize = false)
     {
         const float TitleLeft = 8;
@@ -367,13 +383,13 @@ internal abstract class CanvasWindow : DesktopWindow
         Ui.Text(title, titleBounds, Ui.Palette.TitleText, size: CaptionTitleFontSize);
         var closeLeft = width - CaptionButtonWidth;
         var close = new RectangleF(x: closeLeft, y: 0, width: CaptionButtonWidth, height: TitleHeight);
-        Ui.CaptionButton(id: "chrome.close", bounds: close, action: RequestClose, close: true);
+        Ui.CaptionButton(id: "chrome.close", bounds: close, action: RequestCloseAction, close: true);
 
         if (minimize)
         {
             var minimizeLeft = close.Left - CaptionButtonWidth;
             var bounds = new RectangleF(x: minimizeLeft, y: 0, width: CaptionButtonWidth, height: TitleHeight);
-            Ui.CaptionButton(id: "chrome.minimize", bounds: bounds, action: Minimize, close: false);
+            Ui.CaptionButton(id: "chrome.minimize", bounds: bounds, action: MinimizeAction, close: false);
         }
     }
 
@@ -527,6 +543,7 @@ internal abstract class CanvasWindow : DesktopWindow
                 Win32.SetCursor(Win32.LoadCursor(0, Win32.IdcWait));
                 return 1;
             case Win32.WmGetObject when (int)lParam == UiAutomation.RootObjectId:
+                Ui.StartPublishingAutomation();
                 automation ??= new WindowAutomation(
                     window: Handle,
                     treeSource: () => Ui.Automation,

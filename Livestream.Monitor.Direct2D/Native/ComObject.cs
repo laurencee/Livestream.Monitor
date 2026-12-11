@@ -9,7 +9,7 @@ namespace Livestream.Monitor.Direct2D.Native;
 internal unsafe class ComObject(void* pointer) : IDisposable
 {
     private const int QueryInterfaceSlot = 0;
-    private const int ReleaseSlot = 2;
+    protected const int ReleaseSlot = 2;
 
     public void* Pointer { get; private set; } = pointer;
 

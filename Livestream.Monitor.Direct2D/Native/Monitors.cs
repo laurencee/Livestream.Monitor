@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Livestream.Monitor.Direct2D.Native;
 
 /// <summary>Monitor lookups in device pixels, for saved window placement.</summary>
-internal static class Monitors
+internal static unsafe class Monitors
 {
     private const int MinimumDeviceLength = 1;
 
@@ -16,26 +16,44 @@ internal static class Monitors
     public static float PrimaryScreenHeight =>
         Win32.GetSystemMetrics(Win32.SmCyScreen) * Win32.UserDefaultScreenDpi / (float)Win32.GetDpiForSystem();
 
-    /// <summary>The work area of the monitor with the device name, or null while no such monitor is attached.</summary>
+    /// <summary>
+    /// The work area of the monitor with the device name, or null while no such monitor is attached. The search allocates
+    /// nothing, since a preview shown on a named monitor looks it up each time it shows.
+    /// </summary>
     public static Win32.Rect? FindWorkArea(string? deviceName)
     {
         if (string.IsNullOrEmpty(deviceName)) return null;
 
-        Win32.Rect? foundWorkArea = null;
-        Win32.EnumDisplayMonitors(deviceContext: 0, clip: 0, FindDevice, data: 0);
-        return foundWorkArea;
-
-        bool FindDevice(
-            nint monitor,
-            nint _,
-            nint __,
-            nint ___)
+        fixed (char* name = deviceName)
         {
-            if (!TryGetInfo(monitor, out var info) || !deviceName.Equals(info.DeviceName, StringComparison.OrdinalIgnoreCase)) return true;
-
-            foundWorkArea = info.WorkArea;
-            return false;
+            var search = new DeviceSearch { Name = name, NameLength = deviceName.Length };
+            Win32.EnumDisplayMonitors(deviceContext: 0, clip: 0, callback: &FindDevice, data: (nint)(&search));
+            return search.Found ? search.WorkArea : null;
         }
+    }
+
+    [UnmanagedCallersOnly]
+    private static int FindDevice(
+        nint monitor,
+        nint _,
+        nint __,
+        nint data)
+    {
+        const int Continue = 1;
+        const int Stop = 0;
+        var search = (DeviceSearch*)data;
+        if (!TryGetInfo(monitor, out var info)) return Continue;
+
+        var name = MemoryMarshal.CreateReadOnlySpan(ref info.DeviceName[0], Win32.MonitorInfoEx.DeviceNameLength);
+        var end = name.IndexOf('\0');
+        if (end >= 0) name = name[..end];
+
+        var wanted = new ReadOnlySpan<char>(search->Name, search->NameLength);
+        if (!name.Equals(wanted, StringComparison.OrdinalIgnoreCase)) return Continue;
+
+        search->WorkArea = info.WorkArea;
+        search->Found = true;
+        return Stop;
     }
 
     public static (int X, int Y) ClampToWorkArea(
@@ -61,11 +79,20 @@ internal static class Monitors
     private static int ToDevicePixel(double value) =>
         (int)Math.Clamp(Math.Round(value, MidpointRounding.AwayFromZero), int.MinValue, int.MaxValue);
 
+    private static Win32.Rect GetMonitorWorkArea(nint monitor) => TryGetInfo(monitor, out var info) ? info.WorkArea : default;
+
     internal static bool TryGetInfo(nint monitor, out Win32.MonitorInfoEx info)
     {
-        info = new Win32.MonitorInfoEx { Size = (uint)Marshal.SizeOf<Win32.MonitorInfoEx>(), DeviceName = "" };
+        info = new Win32.MonitorInfoEx { Size = (uint)sizeof(Win32.MonitorInfoEx) };
         return Win32.GetMonitorInfo(monitor, ref info);
     }
 
-    private static Win32.Rect GetMonitorWorkArea(nint monitor) => TryGetInfo(monitor, out var info) ? info.WorkArea : default;
+    // What FindDevice looks for and finds, kept on the searching caller's stack.
+    private struct DeviceSearch
+    {
+        public char* Name;
+        public int NameLength;
+        public Win32.Rect WorkArea;
+        public bool Found;
+    }
 }

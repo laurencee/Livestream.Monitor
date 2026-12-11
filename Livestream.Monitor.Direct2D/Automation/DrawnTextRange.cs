@@ -34,8 +34,7 @@ internal sealed partial class DrawnTextRange(WindowAutomation owner, string key)
 
     IRawElementProviderSimple ITextRangeProvider.GetEnclosingElement()
     {
-        var node = owner.Tree.Find(key);
-        if (node == null || !ElementProvider.Supports(node, UiAutomation.TextPattern))
+        if (owner.Tree.Find(key) is not { } node || !ElementProvider.Supports(node, UiAutomation.TextPattern))
             throw new COMException("The drawn input no longer provides this range.", UiAutomation.ElementNotAvailable);
 
         return new ElementProvider(owner, key);

@@ -342,7 +342,7 @@ public sealed class SurfaceUiShould : IDisposable
 
         var note = Assert.Single(commands, command => command.Kind == DrawKind.WrappedText);
         Assert.Equal(MeasuredHeight, note.Bounds.Height);
-        Assert.Equal(note.Bounds.Bottom + Spacing, measuredUi.Automation.Find("next")!.Bounds.Y);
+        Assert.Equal(note.Bounds.Bottom + Spacing, measuredUi.Automation.Find("next")!.Value.Bounds.Y);
     }
 
     [Fact]
@@ -365,7 +365,7 @@ public sealed class SurfaceUiShould : IDisposable
         // The element is hosted as the focus moves, before the next frame, so clients reading the focused native input find
         // its name.
         Assert.True(ui.HasFocusedInput);
-        Assert.NotEqual(0, ui.Automation.Find("add")!.Window);
+        Assert.NotEqual(0, ui.Automation.Find("add")!.Value.Window);
         ui.SetValue("add", "channel");
         Assert.Equal("channel", ui.Value("add"));
 
@@ -680,7 +680,7 @@ public sealed class SurfaceUiShould : IDisposable
         var bounds = new RectangleF(x: 10, y: 10, width: 80, height: 24);
         var chosen = -1;
         DrawFrame(enabled: true);
-        ui.Automation.Find("provider")!.Activate!();
+        ui.Automation.Find("provider")!.Value.Activate!();
         DrawFrame(enabled: true);
         var openTree = ui.Automation;
         var firstChoice = openTree.ChildrenOf(openTree.IndexOf("provider"))[0];

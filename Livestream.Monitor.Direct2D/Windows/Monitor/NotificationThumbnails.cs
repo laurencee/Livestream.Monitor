@@ -86,22 +86,16 @@ internal sealed class NotificationThumbnails : IDisposable
         try
         {
             using var factory = WicFactory.Create();
-            fixed (byte* data = bytes)
-            {
-                using var source = factory.CreateMemoryStream(data, bytes.Length);
-                using var pixels = factory.DecodeFirstFrame(source, WicFactory.PixelFormat32BppBgra);
-                const int IconSize = 128;
-                const int BytesPerPixel = 4;
-                const uint Stride = IconSize * BytesPerPixel;
-                using var scaler = factory.CreateScaler(pixels, IconSize, IconSize);
-                var buffer = new byte[IconSize * Stride];
-                scaler.CopyPixels(Stride, buffer);
+            const int IconSize = 128;
+            const int BytesPerPixel = 4;
+            const uint Stride = IconSize * BytesPerPixel;
+            var pixelFormat = WicFactory.PixelFormat32BppBgra;
+            var buffer = new byte[IconSize * Stride];
+            factory.DecodeScaled(bytes, pixelFormat, IconSize, IconSize, Stride, buffer);
 
-                var pixelFormat = WicFactory.PixelFormat32BppBgra;
-                using var output = factory.CreateFileStream(path);
-                fixed (byte* scaled = buffer)
-                    factory.EncodePng(output, IconSize, IconSize, Stride, scaled, pixelFormat);
-            }
+            using var output = factory.CreateFileStream(path);
+            fixed (byte* scaled = buffer)
+                factory.EncodePng(output, IconSize, IconSize, Stride, scaled, pixelFormat);
         }
         finally
         {

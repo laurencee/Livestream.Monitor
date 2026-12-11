@@ -153,7 +153,7 @@ internal abstract class DesktopWindow : IDisposable
 
         foreach (var window in WindowsByHandle.Values)
         {
-            var ownsTarget = window.Handle == target || window.controls.Exists(control => control.Handle == target);
+            var ownsTarget = window.Handle == target || window.IndexOfControl(target) >= 0;
             if (ownsTarget) return window.PreprocessKey((int)message.WParam);
         }
 
@@ -169,7 +169,7 @@ internal abstract class DesktopWindow : IDisposable
 
         foreach (var window in WindowsByHandle.Values)
         {
-            if (!window.controls.Exists(control => control.Handle == target)) continue;
+            if (window.IndexOfControl(target) < 0) continue;
 
             window.OnControlSystemKey((int)message.WParam, message.LParam);
             return;
@@ -306,13 +306,22 @@ internal abstract class DesktopWindow : IDisposable
         marginlessControls.Add(control);
     }
 
+    private int IndexOfControl(nint control)
+    {
+        for (var i = 0; i < controls.Count; i++)
+            if (controls[i].Handle == control)
+                return i;
+
+        return -1;
+    }
+
     internal void PlaceInput(
         nint input,
         RectangleF bounds,
         bool visible,
         bool enabled)
     {
-        var index = controls.FindIndex(entry => entry.Handle == input);
+        var index = IndexOfControl(input);
 
         if (index >= 0 && controls[index].Bounds != bounds)
         {

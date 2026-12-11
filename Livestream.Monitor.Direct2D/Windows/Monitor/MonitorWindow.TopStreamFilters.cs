@@ -42,37 +42,58 @@ internal sealed partial class MonitorWindow
 
         DrawFilter(
             id: "game",
+            buttonId: "game.choices",
             name: "Categories",
             placeholder: "All categories",
             bounds: CategoryBounds,
             menuId: GameSuggestionsMenuId,
-            open: () => _ = FindGames(),
+            changed: GameFilterChanged,
+            open: FindGameSuggestions,
+            lostFocus: CancelGameSuggestionsAction,
             enabled: SelectedProvider.HasTopStreamGameFilterSupport);
 
-        var hasLanguages = state.LanguageNames.Count > 0;
-        DrawFilter(id: "language", name: "Languages", placeholder: "All languages", LanguageBounds, LanguageMenuId, ShowLanguages, hasLanguages);
+        DrawFilter(
+            id: "language",
+            buttonId: "language.choices",
+            name: "Languages",
+            placeholder: "All languages",
+            LanguageBounds,
+            LanguageMenuId,
+            changed: LanguageFilterChanged,
+            open: ShowLanguagesAction,
+            lostFocus: null,
+            enabled: state.LanguageNames.Count > 0);
     }
+
+    private Action<string> GameFilterChanged => field ??= text => FilterTextChanged("game", GameSuggestionsMenuId, text);
+    private Action<string> LanguageFilterChanged => field ??= text => FilterTextChanged("language", LanguageMenuId, text);
+    private Action FindGameSuggestions => field ??= () => _ = FindGames();
+    private Action CancelGameSuggestionsAction => field ??= CancelGameSuggestions;
+    private Action ShowLanguagesAction => field ??= ShowLanguages;
+    private Action ApplyTopStreamFiltersAction => field ??= ApplyTopStreamFilters;
 
     private void DrawFilter(
         string id,
+        string buttonId,
         string name,
         string placeholder,
         RectangleF bounds,
         string menuId,
+        Action<string> changed,
         Action open,
+        Action? lostFocus,
         bool enabled)
     {
         var value = Ui.Value(id);
         const string Help = "Tick choices or enter comma-separated names and press Enter.";
         var help = value.Length == 0 ? Help : value;
-        Action? lostFocus = id == "game" ? CancelGameSuggestions : null;
         Ui.Input(
             id,
             name,
             placeholder,
             bounds,
-            Changed,
-            ApplyTopStreamFilters,
+            changed,
+            ApplyTopStreamFiltersAction,
             enabled,
             clear: true,
             toolTip: help,
@@ -80,27 +101,26 @@ internal sealed partial class MonitorWindow
             lostFocus: lostFocus);
 
         var arrow = bounds with { X = bounds.Right - DropDownArrowWidth, Width = DropDownArrowWidth };
-        var buttonId = id + ".choices";
         Ui.DropDownButton(buttonId, id, arrow, bounds, open, menuId, enabled, name: name);
+    }
 
-        void Changed(string text)
+    private void FilterTextChanged(string id, string menuId, string text)
+    {
+        if (settingFilterText) return;
+
+        if (id == "game") CancelGameSuggestions();
+        else Ui.CloseMenu(menuId);
+
+        if (text.Length == 0)
         {
-            if (settingFilterText) return;
+            if (id == "game") selectedCategories = [];
+            else SaveLanguages([]);
 
-            if (id == "game") CancelGameSuggestions();
-            else Ui.CloseMenu(menuId);
-
-            if (text.Length == 0)
-            {
-                if (id == "game") selectedCategories = [];
-                else SaveLanguages([]);
-
-                QueueTopStreamFilterQuery();
-            }
-            else if (id == "game")
-            {
-                gameSuggestionsDue = Environment.TickCount64 + GameSuggestionDelayMilliseconds;
-            }
+            QueueTopStreamFilterQuery();
+        }
+        else if (id == "game")
+        {
+            gameSuggestionsDue = Environment.TickCount64 + GameSuggestionDelayMilliseconds;
         }
     }
 

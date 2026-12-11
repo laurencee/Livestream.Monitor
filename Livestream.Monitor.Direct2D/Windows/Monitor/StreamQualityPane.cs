@@ -14,8 +14,15 @@ internal sealed class StreamQualityPane(Settings settings)
     private const float RadioHeight = 22;
     private const string QualityInputPrefix = "settings.quality.input.";
     private static readonly string[] PlatformNames = StreamQualityDraft.Platforms.Select(platform => platform.DisplayName).ToArray();
+    private static readonly string[] InputIds = StreamQualityDraft.Platforms.Select(platform => QualityInputPrefix + platform.ApiName).ToArray();
     private readonly StreamQualityDraft draft = new(settings);
+    private readonly IndexedValues<string> upIds = new(static i => $"settings.quality.up.{i}");
+    private readonly IndexedValues<string> downIds = new(static i => $"settings.quality.down.{i}");
+    private readonly IndexedValues<string> removeIds = new(static i => $"settings.quality.remove.{i}");
+    private readonly List<(string Quality, string Text)> rowTexts = [];
+    private Action? addQuality;
     private int selectedPlatform;
+    private int drawnPlatform;
 
     public bool HasChanges => draft.HasChanges;
 
@@ -25,18 +32,17 @@ internal sealed class StreamQualityPane(Settings settings)
     {
         draft.Revert();
 
-        foreach (var (apiName, _) in StreamQualityDraft.Platforms)
-        {
-            var id = QualityInputPrefix + apiName;
-            if (ui.Value(id).Length != 0) ui.SetValue(id, "");
-        }
+        foreach (var id in InputIds)
+            if (ui.Value(id).Length != 0)
+                ui.SetValue(id, "");
     }
 
     public void Draw(SurfaceUi ui, RectangleF body, ref float y)
     {
-        var apiName = StreamQualityDraft.Platforms[selectedPlatform].ApiName;
-        var current = draft[apiName];
-        var inputId = QualityInputPrefix + apiName;
+        drawnPlatform = selectedPlatform;
+        var apiName = StreamQualityDraft.Platforms[drawnPlatform].ApiName;
+        var current = Current;
+        var inputId = InputIds[drawnPlatform];
 
         ui.TextRow(text: "Platform", body, ref y, spacing: Gap);
         ui.Combo(
@@ -46,7 +52,7 @@ internal sealed class StreamQualityPane(Settings settings)
             choices: PlatformNames,
             selectedIndex: selectedPlatform,
             bounds: Row(body, ref y),
-            changed: index => selectedPlatform = index);
+            changed: SelectPlatform);
 
         y += SettingsPane.GroupGap;
 
@@ -68,32 +74,31 @@ internal sealed class StreamQualityPane(Settings settings)
 
         for (var i = 0; i < current.Qualities.Count; i++)
         {
-            var index = i;
             var row = Row(body, ref y);
             var text = row with { Width = row.Width - (ActionWidth + Gap) * ActionCount };
-            ui.Text($"{i + 1}   {current.Qualities[i]}", text);
+            ui.Text(RowText(i, current.Qualities[i]), text);
             var up = row with { X = text.Right + Gap, Width = ActionWidth };
             var down = up with { X = up.Right + Gap };
             var remove = down with { X = down.Right + Gap };
             ui.Button(
-                id: "settings.quality.up." + i,
+                id: upIds[i],
                 text: "↑",
                 bounds: up,
-                action: () => Move(index, -1),
+                action: MoveUpActions[i],
                 enabled: i > 0,
                 name: "Move up");
             ui.Button(
-                id: "settings.quality.down." + i,
+                id: downIds[i],
                 text: "↓",
                 bounds: down,
-                action: () => Move(index, 1),
+                action: MoveDownActions[i],
                 enabled: i < current.Qualities.Count - 1,
                 name: "Move down");
             ui.Button(
-                id: "settings.quality.remove." + i,
+                id: removeIds[i],
                 text: "×",
                 bounds: remove,
-                action: () => current.Qualities.RemoveAt(index),
+                action: RemoveActions[i],
                 name: "Remove quality");
             y += i + 1 == current.Qualities.Count ? SettingsPane.GroupGap : Gap;
         }
@@ -102,10 +107,12 @@ internal sealed class StreamQualityPane(Settings settings)
         const float AddWidth = 45;
         var input = inputRow with { Width = inputRow.Width - AddWidth - Gap };
         var add = inputRow with { X = input.Right + Gap, Width = AddWidth };
-        ui.Input(id: inputId, name: "New quality", placeholder: "Quality name, e.g. 480p", bounds: input, enter: Add);
-        var value = ui.Value(inputId).Trim();
-        var canAdd = value.Length != 0 && !current.Qualities.Contains(value, StringComparer.OrdinalIgnoreCase);
-        ui.Button(id: "settings.quality.add", text: "Add", bounds: add, action: Add, enabled: canAdd);
+        addQuality ??= CreateAddQuality(ui);
+        ui.Input(id: inputId, name: "New quality", placeholder: "Quality name, e.g. 480p", bounds: input, enter: addQuality);
+        // Trimmed as a span, since trimming the text into a new string would allocate every frame.
+        var value = ui.Value(inputId).AsSpan().Trim();
+        var canAdd = !value.IsEmpty && !Contains(current.Qualities, value);
+        ui.Button(id: "settings.quality.add", text: "Add", bounds: add, action: addQuality, enabled: canAdd);
 
         y += SettingsPane.GroupGap;
         ui.TextRow(text: "Fallback quality", body, ref y, spacing: Gap, weight: FontWeight.SemiBold);
@@ -117,27 +124,73 @@ internal sealed class StreamQualityPane(Settings settings)
             "Best",
             current.FallbackQuality == FavoriteQualities.FallbackQualityOption.Best,
             best,
-            _ => current.FallbackQuality = FavoriteQualities.FallbackQualityOption.Best,
+            SelectBestFallback,
             group: "settings.quality.fallback");
         ui.Radio(
             "settings.quality.worst",
             "Worst",
             current.FallbackQuality == FavoriteQualities.FallbackQualityOption.Worst,
             worst,
-            _ => current.FallbackQuality = FavoriteQualities.FallbackQualityOption.Worst,
+            SelectWorstFallback,
             group: "settings.quality.fallback");
+    }
 
-        void Add()
-        {
-            var quality = ui.Value(inputId).Trim();
-            if (quality.Length == 0 || current.Qualities.Contains(quality, StringComparer.OrdinalIgnoreCase)) return;
+    // The platform the widgets were drawn for: a queued action can run after another platform is chosen but before the
+    // next frame draws it.
+    private FavoriteQualities Current => draft[StreamQualityDraft.Platforms[drawnPlatform].ApiName];
 
-            current.Qualities.Insert(0, quality);
-            ui.SetValue(inputId, "");
-        }
+    // Widgets take the same delegate instances every frame, since creating them per frame allocates.
+    private Action<int> SelectPlatform => field ??= index => selectedPlatform = index;
+    private Action<bool> SelectBestFallback => field ??= _ => Current.FallbackQuality = FavoriteQualities.FallbackQualityOption.Best;
+    private Action<bool> SelectWorstFallback => field ??= _ => Current.FallbackQuality = FavoriteQualities.FallbackQualityOption.Worst;
 
-        void Move(int index, int direction) =>
-            (current.Qualities[index], current.Qualities[index + direction]) = (current.Qualities[index + direction], current.Qualities[index]);
+    private IndexedValues<Action> MoveUpActions => field ??= new(index => () => Swap(index, index - 1));
+    private IndexedValues<Action> MoveDownActions => field ??= new(index => () => Swap(index, index + 1));
+    private IndexedValues<Action> RemoveActions => field ??= new(Remove);
+
+    // Queued actions for the same rows can run before the next frame draws the rows they left, so a row may be gone.
+    private Action Remove(int index) => () =>
+    {
+        var qualities = Current.Qualities;
+        if (index < qualities.Count) qualities.RemoveAt(index);
+    };
+
+    private void Swap(int first, int second)
+    {
+        var qualities = Current.Qualities;
+        if (Math.Max(first, second) >= qualities.Count || Math.Min(first, second) < 0) return;
+
+        (qualities[first], qualities[second]) = (qualities[second], qualities[first]);
+    }
+
+    private Action CreateAddQuality(SurfaceUi ui) => () =>
+    {
+        var inputId = InputIds[drawnPlatform];
+        var quality = ui.Value(inputId).Trim();
+        var qualities = Current.Qualities;
+        if (quality.Length == 0 || Contains(qualities, quality)) return;
+
+        qualities.Insert(0, quality);
+        ui.SetValue(inputId, "");
+    };
+
+    // Rather than LINQ's Contains, which enumerates the list through an interface and so allocates every frame.
+    private static bool Contains(List<string> qualities, ReadOnlySpan<char> quality)
+    {
+        foreach (var existing in qualities)
+            if (existing.AsSpan().Equals(quality, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+        return false;
+    }
+
+    // Each row's text is made again only when its quality changes.
+    private string RowText(int index, string quality)
+    {
+        if (index == rowTexts.Count) rowTexts.Add((quality, $"{index + 1}   {quality}"));
+        else if (!ReferenceEquals(rowTexts[index].Quality, quality)) rowTexts[index] = (quality, $"{index + 1}   {quality}");
+
+        return rowTexts[index].Text;
     }
 
     private static RectangleF Row(RectangleF body, ref float y, float height = RowHeight)
