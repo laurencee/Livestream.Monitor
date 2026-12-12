@@ -8,12 +8,23 @@ Download: [Latest Release](https://github.com/laurencee/Livestream.Monitor/relea
 Leverages [streamlink](https://streamlink.github.io/) to launch livestreams through your own video player (VLC, MPC-HC, etc.).\
 You can install this on Win10/11 via cmd prompt or powershell `winget install Streamlink`
 
-![image](https://github.com/user-attachments/assets/32f00e83-1760-455f-9346-1e167bf9e367)
+<img width="800" alt="Top Streams" src="https://github.com/user-attachments/assets/a3f6ebb9-0a09-4399-8837-ff14766b4b0f" />
+
+<details>
+<summary>More Screenshots</summary>
+
+**Top Streams**\
+<img width="800" alt="Top Streams" src="https://github.com/user-attachments/assets/a66e0518-d89f-4299-be6e-ca54a76d6814" />
+
+**VOD Browser**\
+<img width="800" alt="VOD Browser" src="https://github.com/user-attachments/assets/144df16b-79a4-42ce-a1d0-faa0fb3ec153" />
+
+</details>
 
 ## Pre-requisites
 * Windows 10 or later
-* The [.NET 10 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/thank-you/runtime-10.0.15-windows-x64-installer), unless you use the standalone version
-* [streamlink](https://github.com/streamlink/streamlink) installed and configured
+* For the smaller file version of the app, the [.NET 10 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/thank-you/runtime-10.0.15-windows-x64-installer). Not required for the standalone version.
+* [streamlink](https://github.com/streamlink/streamlink) installed and configured (or you can configure custom commands in settings for launching streams/vods).
 
 Choose the release that fits your setup.
 
