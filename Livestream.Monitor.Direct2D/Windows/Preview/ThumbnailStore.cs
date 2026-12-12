@@ -2,7 +2,7 @@ namespace Livestream.Monitor.Direct2D.Windows.Preview;
 
 /// <summary>
 /// Downloads thumbnails and keeps their encoded bytes, most recently used first, within a fixed byte budget.
-/// Encoded thumbnails are a few tens of kilobytes; decoding happens only for the image being shown.
+/// Encoded thumbnails are tens to hundreds of kilobytes; decoding happens only for the image being shown.
 /// </summary>
 internal sealed class ThumbnailStore(Action loaded) : IDisposable
 {
@@ -10,6 +10,11 @@ internal sealed class ThumbnailStore(Action loaded) : IDisposable
     private const long MaximumCachedBytes = 8 * 1024 * 1024;
     private const int MaximumConcurrentDownloads = 4;
     private const long RetryMilliseconds = 30_000;
+    // Live thumbnails keep their address while the platform replaces the image every few minutes, so every image is
+    // downloaded again after this.
+    private const long RefreshMilliseconds = 5 * 60_000;
+    // Twitch redirects a live thumbnail to this stand-in image until the stream has a frame to show.
+    private const string TwitchPlaceholderUrl = "https://static-cdn.jtvnw.net/ttv-static/404_preview-";
     private readonly HttpClient client = new() { MaxResponseContentBufferSize = MaximumThumbnailBytes };
     private readonly SemaphoreSlim downloads = new(MaximumConcurrentDownloads);
     private readonly CancellationTokenSource lifetime = new();
@@ -17,7 +22,10 @@ internal sealed class ThumbnailStore(Action loaded) : IDisposable
     private long cachedBytes;
     private bool disposed;
 
-    /// <summary>The encoded image, or null while it downloads or after a failed download (retried later).</summary>
+    /// <summary>
+    /// The encoded image, or null while it first downloads or after a failed download (retried later). A refreshed image
+    /// replaces the previous one once downloaded.
+    /// </summary>
     public byte[]? Get(string url)
     {
         // Only downloadable URLs are kept, so a kept one is not parsed again.
@@ -35,11 +43,23 @@ internal sealed class ThumbnailStore(Action loaded) : IDisposable
         var now = Environment.TickCount64;
 
         thumbnail.LastUse = now;
-        if (thumbnail.Encoded != null || thumbnail.Downloading || now < thumbnail.RetryAt) return thumbnail.Encoded;
+        var current = thumbnail.Encoded != null && now < thumbnail.RefreshAt;
+        if (current || thumbnail.Downloading || now < thumbnail.RetryAt) return thumbnail.Encoded;
 
         thumbnail.Downloading = true;
         _ = Download(url, thumbnail);
-        return null;
+        return thumbnail.Encoded;
+    }
+
+    /// <summary>Downloads an image, or returns null when the platform serves a stand-in image instead.</summary>
+    public static async Task<byte[]?> FindImage(HttpClient client, Uri url, CancellationToken cancellationToken)
+    {
+        using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var finalUrl = response.RequestMessage?.RequestUri?.AbsoluteUri;
+        if (finalUrl?.StartsWith(TwitchPlaceholderUrl, StringComparison.OrdinalIgnoreCase) == true) return null;
+
+        return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()
@@ -60,13 +80,20 @@ internal sealed class ThumbnailStore(Action loaded) : IDisposable
             await downloads.WaitAsync(token);
             try
             {
-                var encoded = await client.GetByteArrayAsync(url, token);
+                var encoded = await FindImage(client, new Uri(url), token);
 
                 // The continuation runs on the UI thread, which owns the dictionary.
                 if (disposed || !thumbnails.TryGetValue(url, out var current) || current != thumbnail) return;
 
+                if (encoded == null)
+                {
+                    thumbnail.RetryAt = Environment.TickCount64 + RetryMilliseconds;
+                    return;
+                }
+
+                cachedBytes += encoded.Length - (thumbnail.Encoded?.Length ?? 0);
                 thumbnail.Encoded = encoded;
-                cachedBytes += encoded.Length;
+                thumbnail.RefreshAt = Environment.TickCount64 + RefreshMilliseconds;
                 EvictOverBudget(url);
                 loaded();
             }
@@ -107,6 +134,7 @@ internal sealed class ThumbnailStore(Action loaded) : IDisposable
         public byte[]? Encoded;
         public bool Downloading;
         public long RetryAt;
+        public long RefreshAt;
         public long LastUse;
     }
 }

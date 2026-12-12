@@ -40,7 +40,7 @@ namespace ExternalAPIs.Youtube
             // Request only the fields used to display livestreams.
             // https://developers.google.com/youtube/v3/getting-started#fields
             const string LiveVideoFields =
-                "items(id,snippet(channelTitle,title,liveBroadcastContent,thumbnails(default/url,standard/url,maxres/url)),liveStreamingDetails(actualStartTime,activeLiveChatId,concurrentViewers))";
+                "items(id,snippet(channelTitle,title,liveBroadcastContent,thumbnails(medium/url,maxres/url)),liveStreamingDetails(actualStartTime,activeLiveChatId,concurrentViewers))";
             var request = $"{RequestConstants.VideoLiveStatus}&fields={LiveVideoFields}&id={Join(",", videoIds)}";
             var videos = await ExecuteRequest<VideosRoot>(request, cancellationToken);
 

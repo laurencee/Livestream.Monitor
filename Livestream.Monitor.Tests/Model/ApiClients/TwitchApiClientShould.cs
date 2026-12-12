@@ -191,7 +191,8 @@ public sealed class TwitchApiClientShould
         Assert.Equal(clipQueries[0].StartedAt, clipQueries[1].StartedAt);
         Assert.Equal(clipQueries[0].StartedAt?.AddDays(Days), clipQueries[1].EndedAt);
 
-        // After a restart, the previous stream's VOD can still be processing; only the running stream's VOD is live and borrows the live thumbnail.
+        // After a restart, the previous stream's VOD can still be processing. Only the running stream's VOD is live and
+        // borrows the live thumbnail; the other has no preview yet.
         const string Processing = "https://example.test/404_processing_%{width}x%{height}.png";
         var videos = new VideosRoot { Videos = [CreateVideo("running", Processing), CreateVideo("previous", Processing)], Pagination = new() };
         var running = new Stream { Id = "running", ThumbnailTemplateUrl = "https://example.test/live-{width}x{height}.jpg" };
@@ -201,7 +202,7 @@ public sealed class TwitchApiClientShould
         var vods = (await sut.GetVods(new VodQuery { StreamDisplayName = Channel, Take = 2 })).Vods;
 
         Assert.Equal([true, false], vods.Select(vod => vod.IsLive));
-        string[] thumbnails = ["https://example.test/live-640x360.jpg", "https://example.test/404_processing_640x360.png"];
+        string[] thumbnails = ["https://example.test/live-640x360.jpg", null];
         Assert.Equal(thumbnails, vods.Select(vod => vod.PreviewImage));
     }
 

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Livestream.Monitor.Direct2D.Native;
+using Livestream.Monitor.Direct2D.Windows.Preview;
 
 namespace Livestream.Monitor.Direct2D.Windows.Monitor;
 
@@ -29,7 +30,9 @@ internal sealed class NotificationThumbnails : IDisposable
         {
             if (active > MaximumDownloads) return null;
 
-            var bytes = await client.GetByteArrayAsync(uri).ConfigureAwait(false);
+            var bytes = await ThumbnailStore.FindImage(client, uri, CancellationToken.None).ConfigureAwait(false);
+            if (bytes == null) return null;
+
             var extension = GetExtension(bytes);
             var isWebP = IsWebP(bytes);
             if (extension == null && !isWebP) return null;
@@ -86,16 +89,19 @@ internal sealed class NotificationThumbnails : IDisposable
         try
         {
             using var factory = WicFactory.Create();
-            const int IconSize = 128;
+            // Toasts show the image in a 48 DIP square, which is 144 pixels at 300% scaling. A wide image keeps its shape
+            // between transparent bars.
+            // https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/app-notifications-content
+            const int ImageSize = 144;
             const int BytesPerPixel = 4;
-            const uint Stride = IconSize * BytesPerPixel;
+            const uint Stride = ImageSize * BytesPerPixel;
             var pixelFormat = WicFactory.PixelFormat32BppBgra;
-            var buffer = new byte[IconSize * Stride];
-            factory.DecodeScaled(bytes, pixelFormat, IconSize, IconSize, Stride, buffer);
+            var buffer = new byte[ImageSize * Stride];
+            factory.DecodeScaled(bytes, pixelFormat, ImageSize, ImageSize, Stride, buffer);
 
             using var output = factory.CreateFileStream(path);
             fixed (byte* scaled = buffer)
-                factory.EncodePng(output, IconSize, IconSize, Stride, scaled, pixelFormat);
+                factory.EncodePng(output, ImageSize, ImageSize, Stride, scaled, pixelFormat);
         }
         finally
         {

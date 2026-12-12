@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Runtime.InteropServices;
 
 namespace Livestream.Monitor.Direct2D.Native;
@@ -91,9 +92,10 @@ internal sealed unsafe partial class WicFactory(void* pointer) : ComObject(point
     }
 
     /// <summary>
-    /// Decodes the first frame of an encoded image, converts it to the pixel format and scales it to the size with Fant
-    /// interpolation into the buffer. Its interfaces are used through raw pointers, so decoding allocates no managed
-    /// objects, as befits an image decoded each time the pointer moves to another item.
+    /// Decodes the first frame of an encoded image, converts it to the pixel format and scales it with Fant interpolation
+    /// to fit the size, centred in the buffer, leaving the rest of the buffer unchanged. Its interfaces are used through raw
+    /// pointers, so decoding allocates no managed objects, as befits an image decoded each time the pointer moves to another
+    /// item.
     /// </summary>
     public void DecodeScaled(
         ReadOnlySpan<byte> encoded,
@@ -145,6 +147,12 @@ internal sealed unsafe partial class WicFactory(void* pointer) : ComObject(point
                     0,
                     0));
 
+                uint sourceWidth;
+                uint sourceHeight;
+                const int GetSizeSlot = 3;
+                Check(((delegate* unmanaged<void*, uint*, uint*, int>)Slot(converter, GetSizeSlot))(converter, &sourceWidth, &sourceHeight));
+                var placement = Fit(sourceWidth, sourceHeight, width, height);
+
                 Check(((delegate* unmanaged<void*, void**, int>)Methods[CreateBitmapScalerSlot])(Pointer, &scaler));
                 const int ScalerInitializeSlot = 8;
                 const uint Fant = 3;
@@ -152,18 +160,20 @@ internal sealed unsafe partial class WicFactory(void* pointer) : ComObject(point
                 Check(initializeScaler(
                     scaler,
                     converter,
-                    (uint)width,
-                    (uint)height,
+                    (uint)placement.Width,
+                    (uint)placement.Height,
                     Fant));
 
+                const int BytesPerPixel = 4;
+                var offset = placement.Y * (int)stride + placement.X * BytesPerPixel;
                 const int CopyPixelsSlot = 7;
                 var copy = (delegate* unmanaged<void*, void*, uint, uint, byte*, int>)Slot(scaler, CopyPixelsSlot);
                 Check(copy(
                     scaler,
                     null,
                     stride,
-                    (uint)pixels.Length,
-                    target));
+                    (uint)(pixels.Length - offset),
+                    target + offset));
             }
         }
         finally
@@ -173,6 +183,20 @@ internal sealed unsafe partial class WicFactory(void* pointer) : ComObject(point
             Release(frame);
             Release(decoder);
             Release(stream);
+        }
+
+        static Rectangle Fit(
+            uint sourceWidth,
+            uint sourceHeight,
+            int width,
+            int height)
+        {
+            var scale = Math.Min((double)width / sourceWidth, (double)height / sourceHeight);
+            var fittedWidth = Math.Clamp((int)Math.Round(sourceWidth * scale), 1, width);
+            var fittedHeight = Math.Clamp((int)Math.Round(sourceHeight * scale), 1, height);
+            var x = (width - fittedWidth) / 2;
+            var y = (height - fittedHeight) / 2;
+            return new Rectangle(x: x, y: y, width: fittedWidth, height: fittedHeight);
         }
 
         static void* Slot(void* instance, int slot) => (*(void***)instance)[slot];

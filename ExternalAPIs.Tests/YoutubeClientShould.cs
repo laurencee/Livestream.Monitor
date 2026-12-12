@@ -63,7 +63,7 @@ namespace ExternalAPIs.Tests
             Assert.NotNull(video.Id);
             Assert.NotNull(video.Snippet.Title);
             Assert.NotNull(video.Snippet.ChannelTitle);
-            Assert.NotNull(video.Snippet.Thumbnails.Default.Url);
+            Assert.NotNull(video.Snippet.Thumbnails.Medium.Url);
             Assert.NotNull(video.LiveStreamingDetails.ActualStartTime);
         }
     }

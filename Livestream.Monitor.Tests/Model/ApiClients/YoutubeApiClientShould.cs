@@ -133,7 +133,7 @@ public sealed class YoutubeApiClientShould : IDisposable
     }
 
     [Fact]
-    public async Task ReportAKnownLiveVideoBeyondThePlaylistEntriesOnlyFromAQuickCheck()
+    public async Task ReportAKnownLiveVideoBeyondThePlaylistEntriesOnlyFromAQuickCheckWithWidescreenThumbnails()
     {
         RespondWith(liveVideos: [CreateLiveVideo("deep")], playlistVideoIds: ["deep"]);
         await sut.QueryChannels(CancellationToken.None);
@@ -146,13 +146,15 @@ public sealed class YoutubeApiClientShould : IDisposable
         Assert.Null(quickResult.FailedQueryException);
         Assert.True(quickResult.LivestreamModel.Live);
         Assert.Equal("deep", quickResult.LivestreamModel.Id);
+        Assert.Equal("https://example.com/deep-medium.jpg", quickResult.LivestreamModel.ThumbnailUrls.Large);
+        Assert.Equal("https://example.com/deep-medium.jpg", quickResult.LivestreamModel.ThumbnailUrls.Small);
         var completeResult = Assert.Single(complete);
         Assert.Null(completeResult.FailedQueryException);
         Assert.False(completeResult.LivestreamModel.Live);
     }
 
     [Fact]
-    public async Task ListVodsOfATypeWithoutRepeatedChannelLookupsOrErrorsForNoneAndDateStreamsFromTheirStart()
+    public async Task ListVodsOfATypeWithoutRepeatedChannelLookupsOrErrorsForNoneWithStartDatesAndWidescreenPreviews()
     {
         // A followed channel's playlist comes from its ID; YouTube has no playlist for a type the channel lacks.
         var notFound = new HttpRequestWithStatusException(HttpStatusCode.NotFound, "Not found.");
@@ -183,6 +185,8 @@ public sealed class YoutubeApiClientShould : IDisposable
         var published = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var started = published.AddDays(3);
         var pastStream = new LiveStreamingDetails { ScheduledStartTime = published.AddDays(2), ActualStartTime = started };
+        var past = CreateVod("past", "none", published, pastStream);
+        past.Snippet.Thumbnails.Maxres = new ThumbnailResolution { Url = "https://example.com/past-maxres.jpg" };
         youtubeClient.GetPlaylistItems(Arg.Is<PlaylistItemsQuery>(query => query.PlaylistId == "UULVchannel"), Arg.Any<CancellationToken>())
             .Returns(new PlaylistItemsRoot { Items = [CreatePlaylistItem("past"), CreatePlaylistItem("upcoming"), CreatePlaylistItem("upload")] });
         youtubeClient.GetVideosDetails(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
@@ -190,7 +194,7 @@ public sealed class YoutubeApiClientShould : IDisposable
             {
                 Items =
                 [
-                    CreateVod("past", "none", published, pastStream),
+                    past,
                     CreateVod("upcoming", "upcoming", published, new LiveStreamingDetails { ScheduledStartTime = started }),
                     CreateVod("upload", "none", published, streamDetails: null),
                 ],
@@ -199,6 +203,14 @@ public sealed class YoutubeApiClientShould : IDisposable
         var streams = await sut.GetVods(new VodQuery { StreamDisplayName = "@channel", VodTypes = ["Streams"] });
 
         Assert.Equal([started, started, published], streams.Vods.Select(vod => vod.RecordedAt));
+        string[] previews =
+        [
+            "https://example.com/past-maxres.jpg",
+            "https://example.com/upcoming-medium.jpg",
+            "https://example.com/upload-medium.jpg",
+        ];
+
+        Assert.Equal(previews, streams.Vods.Select(vod => vod.PreviewImage));
     }
 
     private void RespondWith(List<Video> liveVideos, List<string> playlistVideoIds)
@@ -219,7 +231,13 @@ public sealed class YoutubeApiClientShould : IDisposable
     private static Video CreateLiveVideo(string id) => new()
     {
         Id = id,
-        Snippet = new VideoSnippet { LiveBroadcastContent = "live", ChannelTitle = "channel", Title = "stream" },
+        Snippet = new VideoSnippet
+        {
+            LiveBroadcastContent = "live",
+            ChannelTitle = "channel",
+            Title = "stream",
+            Thumbnails = CreateThumbnails(id),
+        },
         LiveStreamingDetails = new LiveStreamingDetails { ActualStartTime = DateTimeOffset.UtcNow },
     };
 
@@ -234,10 +252,18 @@ public sealed class YoutubeApiClientShould : IDisposable
             PublishedAt = publishedAt,
             Title = id,
             Description = "",
-            Thumbnails = new Thumbnails { High = new ThumbnailResolution { Url = "https://example.com/thumbnail.jpg" } },
+            Thumbnails = CreateThumbnails(id),
         },
         ContentDetails = new VideoContentDetails { Duration = "PT1H" },
         Statistics = new Statistics(),
         LiveStreamingDetails = streamDetails,
+    };
+
+    // Default and high are YouTube's 4:3 sizes, which previews skip.
+    private static Thumbnails CreateThumbnails(string id) => new()
+    {
+        Default = new ThumbnailResolution { Url = $"https://example.com/{id}-default.jpg" },
+        Medium = new ThumbnailResolution { Url = $"https://example.com/{id}-medium.jpg" },
+        High = new ThumbnailResolution { Url = $"https://example.com/{id}-high.jpg" },
     };
 }

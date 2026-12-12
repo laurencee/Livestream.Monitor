@@ -70,7 +70,7 @@ namespace Livestream.Monitor.Model.ApiClients
         public async Task<string> FindChannelIconUrl(ChannelIdentifier channel, CancellationToken cancellationToken)
         {
             var channels = await youtubeClient.GetChannelDetailsFromIds([channel.ChannelId], cancellationToken);
-            return channels?.Items?.FirstOrDefault()?.Snippet?.Thumbnails?.Default?.Url;
+            return channels?.Items?.FirstOrDefault()?.Snippet?.Thumbnails?.Medium?.Url;
         }
 
         public Task<string> GetStreamUrl(LivestreamModel livestreamModel)
@@ -195,7 +195,7 @@ namespace Livestream.Monitor.Model.ApiClients
                     RecordedAt = startedAt ?? x.Snippet.PublishedAt.GetValueOrDefault(),
                     Description = VodDetails.NormalizeDescription(x.Snippet.Description),
                     Title = singleLineTitle,
-                    PreviewImage = x.Snippet.Thumbnails.High.Url,
+                    PreviewImage = FindWidescreenThumbnailUrl(x.Snippet.Thumbnails),
                     IsUpcoming = isUpcoming,
                     IsLive = x.Snippet.LiveBroadcastContent == "live",
                     // An upcoming video has no views yet.
@@ -472,8 +472,8 @@ namespace Livestream.Monitor.Model.ApiClients
                 livestreamModel.Description = snippet.Title?.Trim();
                 livestreamModel.ThumbnailUrls = new ThumbnailUrls()
                 {
-                    Small = snippet.Thumbnails?.Default?.Url,
-                    Large = snippet.Thumbnails?.Maxres?.Url,
+                    Small = snippet.Thumbnails?.Medium?.Url,
+                    Large = FindWidescreenThumbnailUrl(snippet.Thumbnails),
                 };
 
                 livestreamModel.Viewers = videoDetails.LiveStreamingDetails.ConcurrentViewers;
@@ -483,5 +483,9 @@ namespace Livestream.Monitor.Model.ApiClients
 
             return livestreamModels;
         }
+
+        // The default, high and standard images are 4:3 with black bars around a widescreen picture, and maxres is optional.
+        // https://developers.google.com/youtube/v3/docs/thumbnails
+        private static string FindWidescreenThumbnailUrl(Thumbnails thumbnails) => thumbnails?.Maxres?.Url ?? thumbnails?.Medium?.Url;
     }
 }

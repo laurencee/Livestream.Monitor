@@ -12,13 +12,14 @@ internal sealed class PreviewWindow : PopupWindow
 {
     private const int PreviewWidth = 640;
     private const int PreviewHeight = 360;
-    private const float ImageInset = 2;
+    private const float BorderWidth = 2;
     private const uint Black = 0xFF000000;
     private readonly ThumbnailStore thumbnails;
     private readonly ReusableBitmap image;
     private readonly Action<PreviewWindow> beforeShow;
     private string? source;
     private string? loadedSource;
+    private byte[]? loadedImage;
     private bool showPending;
 
     public PreviewWindow(nint owner, Action<PreviewWindow> beforeShow)
@@ -73,12 +74,7 @@ internal sealed class PreviewWindow : PopupWindow
     {
         // A hidden preview keeps its source; it loads nothing until it is displayed again.
         if (!IsVisible && !showPending) return;
-
-        // Decode at the drawn pixel size, so the bitmap is drawn without further scaling.
-        var width = (int)MathF.Round((PreviewWidth - ImageInset * 2) * Scale);
-        var height = (int)MathF.Round((PreviewHeight - ImageInset * 2) * Scale);
-        var current = source == loadedSource && image.PixelWidth == width && image.PixelHeight == height;
-        if (source == null || current) return;
+        if (source == null) return;
 
         if (thumbnails.Get(source) is not { } encoded)
         {
@@ -86,6 +82,7 @@ internal sealed class PreviewWindow : PopupWindow
             // showing a blank frame or the previous thumbnail.
             image.Clear();
             loadedSource = null;
+            loadedImage = null;
             if (!IsVisible) return;
 
             Hide();
@@ -93,8 +90,15 @@ internal sealed class PreviewWindow : PopupWindow
             return;
         }
 
+        // Decode at the window's pixel size, so the bitmap is drawn without further scaling. A refreshed live thumbnail
+        // arrives as new bytes for the same source.
+        var width = (int)(PreviewWidth * Scale);
+        var height = (int)(PreviewHeight * Scale);
+        if (encoded == loadedImage && image.PixelWidth == width && image.PixelHeight == height) return;
+
         image.Load(encoded, width, height);
         loadedSource = source;
+        loadedImage = encoded;
         if (image.Bitmap == null) Hide();
         NeedsPaint = true;
     }
@@ -114,7 +118,7 @@ internal sealed class PreviewWindow : PopupWindow
     {
         var bounds = new RectangleF(PointF.Empty, size);
         Ui.Fill(bounds, Black);
-        Ui.Image(image.Bitmap, RectangleF.Inflate(bounds, -ImageInset, -ImageInset), image.Revision);
-        Ui.Border(bounds, Black, ImageInset);
+        Ui.Image(image.Bitmap, bounds, image.Revision);
+        Ui.Border(bounds, Black, BorderWidth);
     }
 }

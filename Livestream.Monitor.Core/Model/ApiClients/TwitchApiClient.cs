@@ -324,7 +324,8 @@ namespace Livestream.Monitor.Model.ApiClients
                 if (isLive && IsProcessingVodThumbnail(thumbnailTemplate) && !string.IsNullOrWhiteSpace(liveStream.ThumbnailTemplateUrl))
                     thumbnailTemplate = liveStream.ThumbnailTemplateUrl;
 
-                var largeThumbnail = ResolveLargeThumbnailUrl(thumbnailTemplate);
+                // Twitch serves the placeholder of a VOD still processing only at a smaller size than the preview's.
+                var previewImage = IsProcessingVodThumbnail(thumbnailTemplate) ? null : ResolveLargeThumbnailUrl(thumbnailTemplate);
                 // stupid fucking new duration format from twitch instead of just returning seconds or some other sensible value
                 var match = Regex.Match(video.Duration, @"((?<hours>\d+)?h)?((?<mins>\d+)?)m?(?<secs>\d+)s");
                 var hours = match.Groups["hours"].Value;
@@ -341,7 +342,7 @@ namespace Livestream.Monitor.Model.ApiClients
                     Title = ToSingleLine(video.Title),
                     ViewCount = video.ViewCount,
                     IsLive = isLive,
-                    PreviewImage = largeThumbnail,
+                    PreviewImage = previewImage,
                     ApiClient = this,
                 };
             }).ToList();
@@ -547,9 +548,9 @@ namespace Livestream.Monitor.Model.ApiClients
             livestreamModel.GameId = stream.GameId;
             livestreamModel.Viewers = stream.ViewerCount;
 
-            // Keep the preview and notification thumbnail sizes used by the app.
-            var largeThumbnail = stream.ThumbnailTemplateUrl.Replace("{width}", "640").Replace("{height}", "360");
-            var smallThumbnail = stream.ThumbnailTemplateUrl.Replace("{width}", "80").Replace("{height}", "45");
+            // The preview stays sharp up to 200% display scaling, and the notification image up to 300%.
+            var largeThumbnail = stream.ThumbnailTemplateUrl.Replace("{width}", "1280").Replace("{height}", "720");
+            var smallThumbnail = stream.ThumbnailTemplateUrl.Replace("{width}", "320").Replace("{height}", "180");
             livestreamModel.ThumbnailUrls = new ThumbnailUrls
             {
                 Large = largeThumbnail,

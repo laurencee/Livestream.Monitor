@@ -4,7 +4,7 @@ using Livestream.Monitor.Direct2D.Native;
 namespace Livestream.Monitor.Direct2D.Rendering;
 
 /// <summary>
-/// One Direct2D bitmap whose pixels are replaced in place by decoded images, scaled to its fixed pixel size. The
+/// One Direct2D bitmap whose pixels are replaced in place by decoded images, fitted to its fixed pixel size. The
 /// bitmap and its CPU copy are allocated once per size, so showing further images allocates no image memory;
 /// the CPU copy also restores the bitmap after the shared device is recreated.
 /// </summary>
@@ -37,12 +37,13 @@ internal sealed class ReusableBitmap(GraphicsDevice graphics) : IDisposable
         }
     }
 
-    /// <summary>Decodes an image scaled to the given size; shows nothing for invalid data.</summary>
+    /// <summary>Decodes an image fitted and centred in the given size, leaving the rest transparent; shows nothing for invalid data.</summary>
     public void Load(byte[] encoded, int width, int height)
     {
         Resize(width, height);
         hasDecodedPixels = false;
         Revision++;
+        Array.Clear(pixels);
         try
         {
             graphics.ImagingFactory.DecodeScaled(encoded, WicFactory.PixelFormat32BppPbgra, PixelWidth, PixelHeight, Stride, pixels);
